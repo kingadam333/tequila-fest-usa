@@ -4,6 +4,7 @@ import { resend, FROM_SUPPORT } from "@/lib/resend";
 import { KNOWLEDGE_BASE, fetchDBKnowledge } from "@/lib/aiInbox";
 import { buildEscalationHtml, ADMIN_EMAIL } from "@/lib/aiInboxEmail";
 import { sendPasswordResetEmail, resendTicketEmail } from "@/lib/accountActions";
+import { findOpenThread } from "@/lib/contactThreads";
 import OpenAI from "openai";
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
@@ -68,10 +69,29 @@ async function sendPasswordReset(email: string) {
 
 async function escalateToHuman(name: string, email: string, subject: string, message: string) {
   const db = supabaseAdmin as any;
-  const { data: inserted } = await db.from("contact_submissions").insert({
-    name, email, phone: null, subject, message, status: "needs-review",
-    inbox: "Support", ai_handled: false,
-  }).select("id").single();
+  // A customer who already has an open Support ticket gets this added to it,
+  // not a second ticket (this path used to always insert — see contactThreads.ts).
+  const existingThreadId = await findOpenThread(db, email, "Support");
+  let inserted: { id: string } | null = null;
+  if (existingThreadId) {
+    const { error } = await db.from("contact_replies").insert({
+      submission_id: existingThreadId, direction: "inbound", sent_by: "customer",
+      from_email: email, from_name: name, body: `[${subject} — via website chat]\n${message}`,
+    });
+    if (!error) {
+      await db.from("contact_submissions").update({ status: "needs-review", ai_handled: false }).eq("id", existingThreadId);
+      inserted = { id: existingThreadId };
+    } else {
+      console.error("escalateToHuman thread append failed:", error.message);
+    }
+  }
+  if (!inserted) {
+    const { data } = await db.from("contact_submissions").insert({
+      name, email, phone: null, subject, message, status: "needs-review",
+      inbox: "Support", ai_handled: false,
+    }).select("id").single();
+    inserted = data;
+  }
 
   try {
     await resend.emails.send({

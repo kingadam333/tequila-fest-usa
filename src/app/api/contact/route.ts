@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase";
 import { verifyTurnstile } from "@/lib/turnstile";
-import { automatedSubmissionReason, honeypotTripped, normalizeEmail, SPAM_REJECTION } from "@/lib/spamGuard";
+import { automatedSubmissionReason, honeypotTripped, SPAM_REJECTION } from "@/lib/spamGuard";
 import { resend, INBOX_ROUTING, FROM_SUPPORT } from "@/lib/resend";
 import { generateAIReply } from "@/lib/aiInbox";
 import { buildReplyHtml, buildEscalationHtml, ADMIN_EMAIL } from "@/lib/aiInboxEmail";
 import { lookupAccount, sendPasswordResetEmail, resendTicketEmail } from "@/lib/accountActions";
+import { findOpenThread } from "@/lib/contactThreads";
 
 export async function POST(req: NextRequest) {
   const body = await req.json();
@@ -39,32 +40,13 @@ export async function POST(req: NextRequest) {
 
   const db = supabaseAdmin as any;
 
-  // Merge into a recent open thread for the same customer + inbox instead of
-  // creating a parallel duplicate — mirrors the email-inbound webhook's
-  // fallback. Without this, a customer re-submitting the contact form (e.g.
-  // because an earlier auto-reply didn't solve their issue) fragmented the
-  // same problem across many separate tickets.
-  const mergeWindow = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
-  // Match on the NORMALIZED address, so one mailbox wearing many dotted Gmail
-  // disguises merges into a single thread instead of N separate tickets. The
-  // stored column holds whatever the sender typed, so the comparison can't be
-  // done in SQL without a migration — the window is one inbox over 3 days, a
-  // small enough set to normalize in memory.
-  const normalizedEmail = normalizeEmail(email);
-  const { data: windowSubmissions } = await db
-    .from("contact_submissions")
-    .select("id, email")
-    .eq("inbox", routing.label)
-    .gte("created_at", mergeWindow)
-    .order("created_at", { ascending: false })
-    .limit(200);
-  const recentSubmission = (windowSubmissions || []).filter(
-    (r: { email: string | null }) => normalizeEmail(r.email || "") === normalizedEmail,
-  );
+  // Append to this customer's open thread in the inbox instead of opening a
+  // parallel ticket for the same problem (src/lib/contactThreads.ts).
+  const existingThreadId = await findOpenThread(db, email, routing.label);
 
   let submissionId: string | undefined;
-  if (recentSubmission?.length) {
-    submissionId = recentSubmission[0].id;
+  if (existingThreadId) {
+    submissionId = existingThreadId;
     await db.from("contact_replies").insert({
       submission_id: submissionId,
       direction: "inbound",
