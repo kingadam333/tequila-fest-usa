@@ -11,7 +11,7 @@ type Platform = "google" | "meta";
 type Location = { label: string; lat: number; lng: number; radiusMiles: number };
 type GoogleGroup = { name: string; url: string; path?: [string, string]; keywords: [string, string][]; headlines: string[]; descriptions: string[] };
 type MetaAd = { name: string; primaryText: string; headline: string; description?: string; imageUrl: string; link: string; cta?: string };
-type Spec = { dailyBudget: number; locations: Location[]; negatives?: string[]; groups?: GoogleGroup[]; ads?: MetaAd[]; startDate?: string; endDate?: string; ageMin?: number; ageMax?: number };
+type Spec = { dailyBudget: number; locations: Location[]; negatives?: string[]; groups?: GoogleGroup[]; ads?: MetaAd[]; startDate?: string; endDate?: string; ageMin?: number; ageMax?: number; audiences?: { id: string; name: string }[]; excludeAudiences?: { id: string; name: string }[] };
 type Draft = {
   id: string; name: string; rationale: string | null; spec: Spec; status: "draft" | "created" | "rejected" | "error";
   external_ids: Record<string, unknown> | null; last_error: string | null; last_check: { ok: boolean; message: string; at: string } | null;
@@ -255,6 +255,8 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
                 <p className="text-white/70 text-sm">
                   <span className="text-white/50">Where:</span> {d.spec.locations?.map(l => `${l.label} (${l.radiusMiles} mi)`).join(" · ") || "—"}
                   {platform === "meta" && <> · <span className="text-white/50">Ages:</span> {Math.max(21, d.spec.ageMin ?? 21)}–{d.spec.ageMax ?? "65+"}</>}
+                  {!!d.spec.audiences?.length && <><br /><span className="text-white/50">Audiences:</span> {d.spec.audiences.map(a => a.name).join(", ")}</>}
+                  {!!d.spec.excludeAudiences?.length && <><br /><span className="text-white/50">Excluding:</span> {d.spec.excludeAudiences.map(a => a.name).join(", ")}</>}
                 </p>
 
                 {platform === "google" && d.spec.groups?.map(g => (

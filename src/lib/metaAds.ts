@@ -107,6 +107,8 @@ const targeting = (spec: MetaSpec) => ({
   },
   age_min: Math.max(21, spec.ageMin ?? 21),
   ...(spec.ageMax ? { age_max: spec.ageMax } : {}),
+  ...(spec.audiences?.length ? { custom_audiences: spec.audiences.map((a) => ({ id: a.id })) } : {}),
+  ...(spec.excludeAudiences?.length ? { excluded_custom_audiences: spec.excludeAudiences.map((a) => ({ id: a.id })) } : {}),
   // Keep Meta from widening the audience past the 21+ / location limits above.
   targeting_automation: { advantage_audience: 0 },
 });

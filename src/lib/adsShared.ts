@@ -36,6 +36,10 @@ export type MetaSpec = {
   locations: AdLocation[];
   ageMin?: number; // never below 21 — alcohol
   ageMax?: number;
+  // The owner's saved Custom/Lookalike audiences (Meta audience ids). With
+  // `audiences` set, only people in them AND inside `locations` are reached.
+  audiences?: { id: string; name: string }[];
+  excludeAudiences?: { id: string; name: string }[]; // e.g. people who already bought
   ads: {
     name: string;
     primaryText: string;
@@ -108,6 +112,9 @@ export function metaProblems(spec: MetaSpec): string[] {
   const p = [...budgetProblems(spec?.dailyBudget), ...locationProblems(spec?.locations)];
   if (spec?.ageMin !== undefined && spec.ageMin < 21) p.push("Minimum age is below 21 — alcohol ads must target 21+.");
   if (spec?.ageMax !== undefined && (spec.ageMax < 21 || spec.ageMax > 65)) p.push("Maximum age must be 21–65.");
+  for (const a of [...(spec?.audiences ?? []), ...(spec?.excludeAudiences ?? [])]) {
+    if (!a || !/^\d{6,25}$/.test(String(a.id))) p.push(`Audience "${a?.name ?? "?"}" needs a numeric Meta audience id.`);
+  }
   for (const d of [spec?.startDate, spec?.endDate]) if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) p.push(`Date "${d}" must be YYYY-MM-DD.`);
   if (spec?.startDate && spec?.endDate && spec.endDate <= spec.startDate) p.push("End date must be after the start date.");
   if (!Array.isArray(spec?.ads) || !spec.ads.length) return [...p, "No ads."];
