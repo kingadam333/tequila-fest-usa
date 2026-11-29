@@ -1,0 +1,210 @@
+// Meta (Facebook + Instagram) ads through the Marketing API. Server-only.
+//
+// Setup (owner, once): in Meta Business Settings create a System User with
+// access to the ad account and the Facebook Page, generate a token with
+// ads_management + ads_read (+ pages_read_engagement, business_management),
+// and set META_ADS_ACCESS_TOKEN, META_AD_ACCOUNT_ID (act_… or the number) and
+// META_PAGE_ID in Vercel, then redeploy. META_PIXEL_ID defaults to the pixel
+// GTM already fires (1559821735737152). Optional: META_INSTAGRAM_USER_ID to
+// show the ads from the Instagram account, META_GRAPH_VERSION to move API
+// versions.
+//
+// Alcohol: every ad set targets 21+ (Meta's alcohol policy requires age
+// targeting at or above the local legal age), and optimises for the pixel's
+// Purchase event — the same `purchase` the site already sends through GTM.
+import type { CampaignRow, MetaSpec } from "@/lib/adsShared";
+
+const env = () => ({
+  token: process.env.META_ADS_ACCESS_TOKEN || "",
+  account: (process.env.META_AD_ACCOUNT_ID || "").replace(/^act_/, "").replace(/\D/g, ""),
+  pageId: process.env.META_PAGE_ID || "",
+  pixelId: process.env.META_PIXEL_ID || process.env.NEXT_PUBLIC_META_PIXEL_ID || "1559821735737152",
+  instagramUserId: process.env.META_INSTAGRAM_USER_ID || "",
+  version: process.env.META_GRAPH_VERSION || "v23.0",
+});
+
+export function metaMissingEnv(): string[] {
+  const e = env();
+  return [!e.token && "META_ADS_ACCESS_TOKEN", !e.account && "META_AD_ACCOUNT_ID", !e.pageId && "META_PAGE_ID"].filter(Boolean) as string[];
+}
+
+export const metaAccountLabel = () => (env().account ? `act_${env().account}` : "");
+
+type Json = Record<string, unknown>;
+
+async function graph(path: string, opts: { method?: "GET" | "POST" | "DELETE"; params?: Json } = {}): Promise<Json> {
+  const e = env();
+  const method = opts.method ?? "GET";
+  const params = new URLSearchParams({ access_token: e.token });
+  for (const [k, v] of Object.entries(opts.params ?? {})) {
+    if (v === undefined) continue;
+    params.set(k, typeof v === "string" ? v : JSON.stringify(v));
+  }
+  const url = `https://graph.facebook.com/${e.version}/${path}`;
+  const res = await fetch(method === "GET" ? `${url}?${params}` : url, {
+    method,
+    ...(method === "GET" ? {} : { body: params, headers: { "content-type": "application/x-www-form-urlencoded" } }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  const body = (await res.json().catch(() => ({}))) as Json & { error?: { message?: string; error_user_title?: string; error_user_msg?: string } };
+  if (!res.ok || body.error) {
+    const err = body.error ?? {};
+    throw new Error([err.error_user_title, err.error_user_msg || err.message || `Meta answered ${res.status}.`].filter(Boolean).join(": ").slice(0, 900));
+  }
+  return body;
+}
+
+const num = (v: unknown) => Number(v ?? 0) || 0;
+const PURCHASE_TYPES = ["omni_purchase", "purchase", "offsite_conversion.fb_pixel_purchase"];
+const pick = (list: unknown) => {
+  const arr = (Array.isArray(list) ? list : []) as { action_type?: string; value?: string }[];
+  for (const t of PURCHASE_TYPES) {
+    const hit = arr.find((a) => a.action_type === t);
+    if (hit) return num(hit.value);
+  }
+  return 0;
+};
+
+/** Campaigns that aren't deleted, with last-30-day results. */
+export async function metaCampaigns(): Promise<CampaignRow[]> {
+  const body = await graph(`act_${env().account}/campaigns`, {
+    params: {
+      fields: "id,name,status,effective_status,objective,daily_budget,lifetime_budget,insights.date_preset(last_30d){spend,impressions,clicks,actions,action_values}",
+      limit: "200",
+    },
+  });
+  const rows = (body.data ?? []) as Json[];
+  return rows.map((c) => {
+    const ins = (((c.insights as Json)?.data as Json[]) ?? [])[0] ?? {};
+    return {
+      id: String(c.id),
+      name: String(c.name ?? ""),
+      status: String(c.effective_status ?? c.status ?? ""),
+      type: String(c.objective ?? ""),
+      dailyBudget: c.daily_budget ? num(c.daily_budget) / 100 : null,
+      spend: num(ins.spend),
+      impressions: num(ins.impressions),
+      clicks: num(ins.clicks),
+      conversions: pick(ins.actions),
+      conversionValue: pick(ins.action_values),
+    };
+  }).sort((a, b) => b.spend - a.spend || a.name.localeCompare(b.name));
+}
+
+const campaignParams = (name: string, spec: MetaSpec) => ({
+  name,
+  objective: "OUTCOME_SALES",
+  status: "PAUSED",
+  special_ad_categories: [],
+  buying_type: "AUCTION",
+  daily_budget: String(Math.round(spec.dailyBudget * 100)), // cents; Advantage campaign budget
+  bid_strategy: "LOWEST_COST_WITHOUT_CAP",
+});
+
+const targeting = (spec: MetaSpec) => ({
+  geo_locations: {
+    custom_locations: spec.locations.map((l) => ({ latitude: l.lat, longitude: l.lng, radius: l.radiusMiles, distance_unit: "mile" })),
+  },
+  age_min: Math.max(21, spec.ageMin ?? 21),
+  ...(spec.ageMax ? { age_max: spec.ageMax } : {}),
+  // Keep Meta from widening the audience past the 21+ / location limits above.
+  targeting_automation: { advantage_audience: 0 },
+});
+
+/** Meta checks the campaign without creating it; every image must also load. */
+export async function metaCheck(name: string, spec: MetaSpec): Promise<string> {
+  await graph(`act_${env().account}/campaigns`, { method: "POST", params: { ...campaignParams(name, spec), execution_options: ["validate_only"] } });
+  for (const ad of spec.ads) {
+    const res = await fetch(ad.imageUrl, { method: "GET", signal: AbortSignal.timeout(20_000) });
+    const type = res.headers.get("content-type") || "";
+    if (!res.ok || !type.startsWith("image/")) throw new Error(`The image for "${ad.name}" didn't load as an image (${res.status} ${type || "no type"}).`);
+  }
+  return "Meta accepted the campaign settings and every image loads. Ad text is reviewed by Meta when the ads are created.";
+}
+
+async function uploadImage(url: string): Promise<string> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) throw new Error(`Couldn't download ${url} (${res.status}).`);
+  const bytes = Buffer.from(await res.arrayBuffer()).toString("base64");
+  const body = await graph(`act_${env().account}/adimages`, { method: "POST", params: { bytes } });
+  const first = Object.values((body.images ?? {}) as Record<string, { hash?: string }>)[0];
+  if (!first?.hash) throw new Error("Meta didn't return an image hash.");
+  return first.hash;
+}
+
+/**
+ * Creates campaign → ad set → creatives → ads, everything PAUSED. If any step
+ * fails the campaign is deleted again, so a half-built campaign never sits in
+ * the account.
+ */
+export async function metaCreate(name: string, spec: MetaSpec) {
+  const e = env();
+  const campaign = await graph(`act_${e.account}/campaigns`, { method: "POST", params: campaignParams(name, spec) });
+  const campaignId = String(campaign.id);
+  try {
+    const adSet = await graph(`act_${e.account}/adsets`, {
+      method: "POST",
+      params: {
+        name: `${name} — ad set`,
+        campaign_id: campaignId,
+        status: "PAUSED",
+        billing_event: "IMPRESSIONS",
+        optimization_goal: "OFFSITE_CONVERSIONS",
+        promoted_object: { pixel_id: e.pixelId, custom_event_type: "PURCHASE" },
+        targeting: targeting(spec),
+        ...(spec.startDate ? { start_time: `${spec.startDate}T00:00:00-0500` } : {}),
+        ...(spec.endDate ? { end_time: `${spec.endDate}T23:59:00-0500` } : {}),
+      },
+    });
+    const adSetId = String(adSet.id);
+    const creativeIds: string[] = [];
+    const adIds: string[] = [];
+    for (const ad of spec.ads) {
+      const imageHash = await uploadImage(ad.imageUrl);
+      const creative = await graph(`act_${e.account}/adcreatives`, {
+        method: "POST",
+        params: {
+          name: `${name} — ${ad.name}`,
+          object_story_spec: {
+            page_id: e.pageId,
+            ...(e.instagramUserId ? { instagram_user_id: e.instagramUserId } : {}),
+            link_data: {
+              link: ad.link,
+              message: ad.primaryText,
+              name: ad.headline,
+              ...(ad.description ? { description: ad.description } : {}),
+              image_hash: imageHash,
+              call_to_action: { type: ad.cta || "BUY_TICKETS", value: { link: ad.link } },
+            },
+          },
+        },
+      });
+      creativeIds.push(String(creative.id));
+      const created = await graph(`act_${e.account}/ads`, {
+        method: "POST",
+        params: { name: ad.name, adset_id: adSetId, creative: { creative_id: String(creative.id) }, status: "PAUSED" },
+      });
+      adIds.push(String(created.id));
+    }
+    return { campaignId, adSetId, creativeIds, adIds };
+  } catch (err) {
+    await graph(campaignId, { method: "DELETE" }).catch(() => {});
+    throw err;
+  }
+}
+
+/**
+ * ACTIVE also switches on the campaign's ad sets and ads (a draft creates all
+ * three paused); PAUSED stops the campaign only, so turning it back on resumes
+ * exactly what was running.
+ */
+export async function setMetaCampaignStatus(campaignId: string, status: "ACTIVE" | "PAUSED") {
+  const id = campaignId.replace(/\D/g, "");
+  if (status === "ACTIVE") {
+    for (const edge of ["adsets", "ads"]) {
+      const children = ((await graph(`${id}/${edge}`, { params: { fields: "id,status", limit: "200" } })).data ?? []) as Json[];
+      for (const c of children) if (c.status === "PAUSED") await graph(String(c.id), { method: "POST", params: { status: "ACTIVE" } });
+    }
+  }
+  await graph(id, { method: "POST", params: { status } });
+}

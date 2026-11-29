@@ -19,6 +19,7 @@ import CouponsSection from "./CouponsSection";
 import ContestSection from "./ContestSection";
 import BlogSection from "./BlogSection";
 import PushSection from "./PushSection";
+import AdsSection from "./AdsSection";
 import { BRAND_TIER_PRICES, BRAND_CITY_LABELS } from "@/lib/brandPackages";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -7815,6 +7816,8 @@ const NAV_ITEMS = [
   { id: "referrals",  label: "Referrals",   icon: <Gift size={17} /> },
   { id: "newsletter", label: "Newsletter",  icon: <Mail size={17} /> },
   { id: "push",       label: "Push",        icon: <BellRing size={17} /> },
+  { id: "meta-ads",   label: "Meta Ads",    icon: <Megaphone size={17} /> },
+  { id: "google-ads", label: "Google Ads",  icon: <Search size={17} /> },
   { id: "tools",      label: "Tools",       icon: <RefreshCw size={17} /> },
   { id: "blog",       label: "Blog",        icon: <FileText size={17} /> },
   { id: "security",   label: "Security",    icon: <ShieldCheck size={17} /> },
@@ -7919,6 +7922,8 @@ export default function AdminDashboard() {
     coupons:   <CouponsSection adminToken={adminToken} />,
     contest:   <ContestSection adminToken={adminToken} />,
     push:      <PushSection adminToken={adminToken} />,
+    "meta-ads":   <AdsSection key="meta" adminToken={adminToken} platform="meta" />,
+    "google-ads": <AdsSection key="google" adminToken={adminToken} platform="google" />,
     checkin:   <CheckInSection adminToken={adminToken} />,
     contacts:  <ContactSection adminToken={adminToken} />,
     "ai-assistant": <AiAssistantSection adminToken={adminToken} />,

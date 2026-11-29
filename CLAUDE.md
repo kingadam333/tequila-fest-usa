@@ -497,6 +497,18 @@ A public page for food trucks/vendors: pick a city, see full event info (date/ti
 
 ---
 
+## Google Ads / Meta Ads in admin (built Nov 29 2026)
+
+Claude runs the ads, the owner presses the buttons. **Admin → Meta Ads** and **Admin → Google Ads** (`src/app/admin/AdsSection.tsx`, one component, `platform` prop).
+
+- **Drafts live in the DB, not in code**: `ad_drafts` (platform, name, rationale, `spec` jsonb, status `draft|created|rejected|error`, external_ids, last_check, last_error). Claude proposes an ad by **inserting a row** (Supabase MCP, `created_by` defaults to `'claude'`) — no deploy needed. Spec shapes and validation (`googleProblems` / `metaProblems`) are in `src/lib/adsShared.ts`; the admin refuses to send a draft with problems. Rules enforced: Meta age ≥ 21, links/URLs only on `https://www.tequilafestusa.com`, budgets capped.
+- **Nothing reaches an ad account without a click.** "Check with Google/Meta" = validate-only (Google `validateOnly` mutate; Meta `execution_options=["validate_only"]`). "Create (paused)" creates everything **PAUSED** (claims the draft first so a double click can't create it twice; Meta deletes the half-built campaign on failure). "Turn on" in the campaign table is a separate click (`POST /api/admin/ads/campaigns`).
+- **Google** (`src/lib/googleAds.ts`, REST v26, pattern copied from the One Million Hearts repo): OAuth "Connect Google Ads" button → `/api/admin/ads/google/callback` (state signed with ADMIN_PASSWORD, 10 min). Refresh token stored AES-256-GCM-sealed in `ad_connections` (key derived from the client secret). Env: `GOOGLE_ADS_CLIENT_ID`, `GOOGLE_ADS_CLIENT_SECRET`, `GOOGLE_ADS_CUSTOMER_ID`, optional `GOOGLE_ADS_DEVELOPER_TOKEN`, `GOOGLE_ADS_LOGIN_CUSTOMER_ID`. Drafts are Search campaigns (Maximize conversions, radius targeting, RSAs). The conversion action is the existing GTM `Purchase (GTM)` — see Tracking; don't add app-side tracking.
+- **Meta** (`src/lib/metaAds.ts`, Graph `v23.0` default): System User token, no OAuth. Env: `META_ADS_ACCESS_TOKEN`, `META_AD_ACCOUNT_ID` (act_…), `META_PAGE_ID`, optional `META_INSTAGRAM_USER_ID`, `META_PIXEL_ID` (defaults to 1559821735737152), `META_GRAPH_VERSION`. Drafts are Sales campaigns optimising for pixel PURCHASE, radius targeting, single-image link ads (image fetched from `imageUrl` and uploaded at create time).
+- **As of Nov 29 2026 neither platform is configured** — no env vars set, no connection, 0 drafts. Both sections show the setup steps until they are.
+
+---
+
 ## Abandoned Checkout Recovery
 
 Finds ticket purchases where a Stripe Checkout Session was started but never completed (`status: "expired"`, or `status: "open"` and stale for 4+ hours — a grace period so someone mid-checkout right now doesn't get flagged), grouped by city, excluding anyone who has a completed order for that same event under a different session.
@@ -689,6 +701,9 @@ TURNSTILE_SECRET_KEY=...                # Cloudflare Turnstile secret key
 OPENAI_API_KEY=...
 NEXT_PUBLIC_META_PIXEL_ID=1559821735737152   # read by GTM's own Meta Pixel tag config, not by any app code directly
 NEXT_PUBLIC_GTM_ID=GTM-P3Q33V72
+GOOGLE_ADS_CLIENT_ID=... / GOOGLE_ADS_CLIENT_SECRET=... / GOOGLE_ADS_CUSTOMER_ID=...   # Admin → Google Ads (not set yet)
+META_ADS_ACCESS_TOKEN=... / META_AD_ACCOUNT_ID=... / META_PAGE_ID=...             # Admin → Meta Ads (not set yet)
+NEXT_PUBLIC_VAPID_PUBLIC_KEY=... / VAPID_PRIVATE_KEY=...                         # web push
 META_CAPI_ACCESS_TOKEN=...              # UNUSED — leftover from the deleted direct-CAPI code, safe to remove (see Tracking section)
 BREVO_API_KEY=...
 BREVO_LIST_ID_CINCINNATI=...

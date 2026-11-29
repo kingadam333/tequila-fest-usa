@@ -1,0 +1,162 @@
+// Shared pieces for Admin → Google Ads / Meta Ads. Server-only.
+//
+// How this works (Nov 2026): Claude writes ads as rows in `ad_drafts` (spec =
+// the full ad, rationale = why). The admin page shows each draft word for word
+// with the problems below; nothing reaches an ad account until an admin presses
+// "Create … (paused)", and turning it on is a second, separate press. Modelled
+// on the Google Ads admin in the one-million-hearts repo, with drafts in the DB
+// instead of in code so new ads don't need a deploy.
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "crypto";
+
+export type AdPlatform = "google" | "meta";
+
+/** A circle around a venue: people who are there, not people "interested in" it. */
+export type AdLocation = { label: string; lat: number; lng: number; radiusMiles: number };
+
+export type GoogleSearchSpec = {
+  dailyBudget: number; // dollars
+  locations: AdLocation[];
+  negatives?: string[];
+  groups: {
+    name: string;
+    url: string;
+    path?: [string, string];
+    keywords: [string, "EXACT" | "PHRASE" | "BROAD"][];
+    headlines: string[];
+    descriptions: string[];
+  }[];
+};
+
+export type MetaCta = "BUY_TICKETS" | "LEARN_MORE" | "SHOP_NOW" | "SIGN_UP" | "GET_OFFER";
+
+export type MetaSpec = {
+  dailyBudget: number; // dollars, set on the campaign (Advantage campaign budget)
+  startDate?: string; // YYYY-MM-DD; omitted = starts when turned on
+  endDate?: string;
+  locations: AdLocation[];
+  ageMin?: number; // never below 21 — alcohol
+  ageMax?: number;
+  ads: {
+    name: string;
+    primaryText: string;
+    headline: string;
+    description?: string;
+    imageUrl: string;
+    link: string;
+    cta?: MetaCta;
+  }[];
+};
+
+export type AdDraft = {
+  id: string;
+  platform: AdPlatform;
+  name: string;
+  rationale: string | null;
+  spec: GoogleSearchSpec | MetaSpec;
+  status: "draft" | "created" | "rejected" | "error";
+  external_ids: Record<string, unknown> | null;
+  last_error: string | null;
+  last_check: { ok: boolean; message: string; at: string } | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  launched_at: string | null;
+  reviewed_at: string | null;
+};
+
+const SITE = /^https:\/\/www\.tequilafestusa\.com(\/|$)/;
+
+function locationProblems(locations: AdLocation[] | undefined): string[] {
+  if (!Array.isArray(locations) || !locations.length) return ["No locations — every Tequila Fest ad must target the area around an event."];
+  return locations.flatMap((l, i) => {
+    const out: string[] = [];
+    if (!l || typeof l.lat !== "number" || typeof l.lng !== "number" || Math.abs(l.lat) > 90 || Math.abs(l.lng) > 180) out.push(`Location ${i + 1} has no valid latitude/longitude.`);
+    if (!(l?.radiusMiles >= 1 && l.radiusMiles <= 50)) out.push(`Location ${i + 1} radius must be 1–50 miles.`);
+    return out;
+  });
+}
+
+function budgetProblems(dailyBudget: number): string[] {
+  if (!(typeof dailyBudget === "number" && dailyBudget >= 1)) return ["Daily budget must be at least $1."];
+  if (dailyBudget > 500) return [`Daily budget $${dailyBudget} is over the $500/day safety limit — split it or raise the limit in code on purpose.`];
+  return [];
+}
+
+/** Google's own limits for a responsive search ad, plus this site's rules. Empty = ready. */
+export function googleProblems(spec: GoogleSearchSpec): string[] {
+  const p = [...budgetProblems(spec?.dailyBudget), ...locationProblems(spec?.locations)];
+  if (!Array.isArray(spec?.groups) || !spec.groups.length) return [...p, "No ad groups."];
+  for (const g of spec.groups) {
+    const n = `Ad group "${g.name}"`;
+    if (!SITE.test(g.url || "")) p.push(`${n}: the landing page must be on https://www.tequilafestusa.com.`);
+    if (!(g.headlines?.length >= 3 && g.headlines.length <= 15)) p.push(`${n}: needs 3–15 headlines (has ${g.headlines?.length ?? 0}).`);
+    for (const h of g.headlines ?? []) if (h.length > 30) p.push(`${n}: headline over 30 characters: "${h}" (${h.length}).`);
+    if (!(g.descriptions?.length >= 2 && g.descriptions.length <= 4)) p.push(`${n}: needs 2–4 descriptions (has ${g.descriptions?.length ?? 0}).`);
+    for (const d of g.descriptions ?? []) if (d.length > 90) p.push(`${n}: description over 90 characters (${d.length}).`);
+    for (const part of g.path ?? []) if (part && part.length > 15) p.push(`${n}: URL path part "${part}" is over 15 characters.`);
+    if (!g.keywords?.length) p.push(`${n}: no keywords.`);
+    for (const [text, match] of g.keywords ?? []) {
+      if (!["EXACT", "PHRASE", "BROAD"].includes(match)) p.push(`${n}: keyword "${text}" has match type "${match}".`);
+      if (!text || text.length > 80 || text.split(/\s+/).length > 10) p.push(`${n}: keyword "${text}" is empty or too long (80 characters / 10 words).`);
+    }
+  }
+  return p;
+}
+
+/** Meta's limits for a link ad plus the alcohol rules this business has to follow. Empty = ready. */
+export function metaProblems(spec: MetaSpec): string[] {
+  const p = [...budgetProblems(spec?.dailyBudget), ...locationProblems(spec?.locations)];
+  if (spec?.ageMin !== undefined && spec.ageMin < 21) p.push("Minimum age is below 21 — alcohol ads must target 21+.");
+  if (spec?.ageMax !== undefined && (spec.ageMax < 21 || spec.ageMax > 65)) p.push("Maximum age must be 21–65.");
+  for (const d of [spec?.startDate, spec?.endDate]) if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) p.push(`Date "${d}" must be YYYY-MM-DD.`);
+  if (spec?.startDate && spec?.endDate && spec.endDate <= spec.startDate) p.push("End date must be after the start date.");
+  if (!Array.isArray(spec?.ads) || !spec.ads.length) return [...p, "No ads."];
+  if (spec.ads.length > 10) p.push("At most 10 ads per draft.");
+  for (const a of spec.ads) {
+    const n = `Ad "${a.name}"`;
+    if (!a.primaryText?.trim()) p.push(`${n}: no primary text.`);
+    else if (a.primaryText.length > 2200) p.push(`${n}: primary text is over 2,200 characters.`);
+    if (!a.headline?.trim()) p.push(`${n}: no headline.`);
+    else if (a.headline.length > 255) p.push(`${n}: headline is over 255 characters.`);
+    if (!/^https:\/\//.test(a.imageUrl || "")) p.push(`${n}: image must be an https:// URL.`);
+    if (!SITE.test(a.link || "")) p.push(`${n}: the link must be on https://www.tequilafestusa.com.`);
+  }
+  return p;
+}
+
+// ── keeping the Google sign-in ────────────────────────────────────────────────
+// Sealed with a key derived from the OAuth client secret, which lives only in
+// Vercel, so the database alone can't reach the ad account.
+const keyFrom = (secret: string) => createHash("sha256").update(`tfusa-ads:${secret}`).digest();
+
+export function seal(secret: string, value: unknown): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", keyFrom(secret), iv);
+  const body = Buffer.concat([cipher.update(JSON.stringify(value), "utf8"), cipher.final()]);
+  return [iv, cipher.getAuthTag(), body].map((b) => b.toString("base64url")).join(".");
+}
+
+export function unseal<T>(secret: string, sealed: string): T | null {
+  try {
+    const [iv, tag, body] = sealed.split(".").map((p) => Buffer.from(p, "base64url"));
+    const decipher = createDecipheriv("aes-256-gcm", keyFrom(secret), iv);
+    decipher.setAuthTag(tag);
+    return JSON.parse(Buffer.concat([decipher.update(body), decipher.final()]).toString("utf8")) as T;
+  } catch {
+    return null; // secret changed or value altered: treat as not connected
+  }
+}
+
+/** Last-30-day row for the admin table, the same shape for both platforms. */
+export type CampaignRow = {
+  id: string;
+  name: string;
+  status: string; // ENABLED/PAUSED (Google) or ACTIVE/PAUSED (Meta), as the platform says
+  type?: string;
+  dailyBudget: number | null; // dollars
+  spend: number; // dollars
+  impressions: number;
+  clicks: number;
+  conversions: number;
+  conversionValue: number;
+};
