@@ -388,21 +388,34 @@ function OrdersSection({ orders, loading, adminToken, onRefetch }: { orders: Ord
     const parts: string[] = [];
     let rejected = 0;
     for (const city of ["Cincinnati", "Cleveland", "Columbus", "Phoenix"]) {
-      setBackfillStatus(`Syncing ${city}…${parts.length ? ` (${parts.join(", ")})` : ""}`);
-      try {
-        const res = await fetch(`/api/admin/backfill-marketing-sync?city=${encodeURIComponent(city)}`, {
-          method: "POST",
-          headers: { "x-admin-token": adminToken },
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) { parts.push(`${city}: error ${data.error || res.status}`); continue; }
-        if (!data.uniqueBuyers) continue;
-        const skipped = Object.entries(data.skipped || {}).map(([why, n]) => `${n} skipped: ${why}`).join("; ");
-        parts.push(`${city} ${data.added}/${data.uniqueBuyers}${skipped ? ` (${skipped})` : ""}`);
-        rejected += data.failedCount || 0;
-      } catch (e) {
-        parts.push(`${city}: error ${e instanceof Error ? e.message : "failed"}`);
+      let offset: number | null = 0;
+      let added = 0, total = 0, cityRejected = 0;
+      const skippedWhy = new Map<string, number>();
+      let failedMsg = "";
+      while (offset !== null) {
+        setBackfillStatus(`Syncing ${city}${total ? ` (${offset}/${total})` : ""}…${parts.length ? ` — done: ${parts.join(", ")}` : ""}`);
+        try {
+          const res: Response = await fetch(`/api/admin/backfill-marketing-sync?city=${encodeURIComponent(city)}&offset=${offset}`, {
+            method: "POST",
+            headers: { "x-admin-token": adminToken },
+          });
+          const data: { error?: string; uniqueBuyers?: number; byCity?: Record<string, { added: number }>; failedCount?: number; skipped?: Record<string, number>; nextOffset?: number | null } = await res.json().catch(() => ({}));
+          if (!res.ok) { failedMsg = `error ${data.error || res.status}`; break; }
+          total = data.uniqueBuyers || 0;
+          for (const v of Object.values(data.byCity || {}) as { added: number }[]) added += v.added;
+          cityRejected += data.failedCount || 0;
+          for (const [why, n] of Object.entries(data.skipped || {})) skippedWhy.set(why, (skippedWhy.get(why) ?? 0) + Number(n));
+          offset = data.nextOffset ?? null;
+        } catch (e) {
+          failedMsg = `error ${e instanceof Error ? e.message : "failed"}`;
+          break;
+        }
       }
+      if (failedMsg) { parts.push(`${city}: ${failedMsg}`); continue; }
+      if (!total) continue;
+      const skipped = [...skippedWhy].map(([why, n]) => `${n} skipped: ${why}`).join("; ");
+      parts.push(`${city} ${added}/${total}${skipped ? ` (${skipped})` : ""}`);
+      rejected += cityRejected;
     }
     setBackfillStatus(`Brevo lists — ${parts.join(", ")}${rejected ? ` — ${rejected} rejected by Brevo` : ""}`);
     setBackfilling(false);

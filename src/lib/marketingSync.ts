@@ -84,24 +84,26 @@ export async function syncTicketBuyerToBrevo({ city, email, firstName, lastName,
     });
 
   try {
-    let res = await send(true);
-    // Any phone problem (bad format, or the number already belongs to another
-    // Brevo contact) fails the whole request. The email is what matters for
-    // the list, so try once more without the phone rather than lose the buyer.
-    if (!res.ok && e164Phone) {
-      const first = await res.text();
-      res = await send(false);
+    // Brevo rate-limits contact writes (429). Wait as long as it says
+    // (x-sib-ratelimit-reset, seconds) and try again, a few times. A 400 with a
+    // phone is retried once WITHOUT the phone: a bad or already-used number
+    // fails the whole contact, and the email is what matters for the list.
+    let withPhone = !!e164Phone;
+    let last = "";
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const res = await send(withPhone);
       if (res.ok) return { ok: true };
-      const second = await res.text();
-      console.error(`Brevo ticket-buyer sync failed (${city}):`, res.status, first, "| without phone:", second);
-      return { ok: false, error: `${res.status} ${second}`.slice(0, 300) };
+      last = `${res.status} ${await res.text()}`.slice(0, 300);
+      if (res.status === 429) {
+        const reset = Number(res.headers.get("x-sib-ratelimit-reset")) || 0;
+        await new Promise((r) => setTimeout(r, Math.min(15, Math.max(1, reset) + attempt) * 1000));
+        continue;
+      }
+      if (res.status === 400 && withPhone) { withPhone = false; continue; }
+      break;
     }
-    if (!res.ok) {
-      const body = await res.text();
-      console.error(`Brevo ticket-buyer sync failed (${city}):`, res.status, body);
-      return { ok: false, error: `${res.status} ${body}`.slice(0, 300) };
-    }
-    return { ok: true };
+    console.error(`Brevo ticket-buyer sync failed (${city}):`, last);
+    return { ok: false, error: last };
   } catch (err) {
     console.error(`Brevo ticket-buyer sync threw (${city}):`, err);
     return { ok: false, error: err instanceof Error ? err.message : String(err) };

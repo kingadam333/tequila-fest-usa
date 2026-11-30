@@ -27,6 +27,10 @@ export async function POST(req: NextRequest) {
   if (!verifyAdminToken(req)) return unauthorizedResponse();
   const db = supabaseAdmin as unknown as SupabaseClient;
   const city = (req.nextUrl.searchParams.get("city") || "").trim().toLowerCase();
+  // Worked through in chunks (?offset=) so each request stays well inside the
+  // function time limit now that Brevo calls go a few at a time.
+  const offset = Math.max(0, Number(req.nextUrl.searchParams.get("offset")) || 0);
+  const CHUNK = 150;
 
   let orders: Order[];
   let accounts: Account[];
@@ -61,9 +65,12 @@ export async function POST(req: NextRequest) {
   const failed: { email: string; city: string; error: string }[] = [];
   const skipped = new Map<string, number>();
 
-  const BATCH = 12;
-  for (let i = 0; i < buyers.length; i += BATCH) {
-    await Promise.all(buyers.slice(i, i + BATCH).map(async (b) => {
+  // 3 at a time: the first version sent 12 at once and Brevo answered 429 to
+  // most of them (Nov 30 2026: 394 "rejected", nearly all rate limits).
+  const chunk = buyers.slice(offset, offset + CHUNK);
+  const BATCH = 3;
+  for (let i = 0; i < chunk.length; i += BATCH) {
+    await Promise.all(chunk.slice(i, i + BATCH).map(async (b) => {
       const parts = b.name.split(/\s+/).filter(Boolean);
       const info = { city: b.city, email: b.email, firstName: parts[0] || "", lastName: parts.slice(1).join(" ") || undefined, phone: phoneByEmail.get(b.email) || null };
       const tally = (byCity[b.city] ??= { buyers: 0, added: 0, failed: 0 });
@@ -79,6 +86,8 @@ export async function POST(req: NextRequest) {
     ok: true,
     paidOrders: orders.length,
     uniqueBuyers: buyers.length,
+    processed: chunk.length,
+    nextOffset: offset + CHUNK < buyers.length ? offset + CHUNK : null,
     byCity,
     added: Object.values(byCity).reduce((n, c) => n + c.added, 0),
     failed: failed.slice(0, 50),
