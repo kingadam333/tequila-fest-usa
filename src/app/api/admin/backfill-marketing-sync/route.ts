@@ -1,67 +1,88 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { verifyAdminToken, unauthorizedResponse } from "@/lib/adminAuth";
 import { supabaseAdmin } from "@/lib/supabase";
-import { syncTicketBuyerToMarketingLists } from "@/lib/marketingSync";
+import { fetchAllRows } from "@/lib/fetchAllRows";
+import { syncTicketBuyerToBrevo, syncTicketBuyerToTextMagic } from "@/lib/marketingSync";
 
-// Hundreds of buyers × two sequential external API calls each can run past
-// the default serverless timeout — allow up to 5 minutes for this one-off job.
+// ~1,400 buyers × two external calls; run in small parallel batches and allow
+// the full 5 minutes.
 export const maxDuration = 300;
 
-// One-off backfill: the Brevo/TextMagic sync code didn't exist until this
-// was wired into the Stripe webhook, so every ticket buyer before that point
-// (all of Cincinnati's June event, and whatever Cleveland/Columbus/Phoenix
-// sales happened before this shipped) was never pushed to either platform.
-// This pulls every paid order and runs it through the same sync path.
+// Pushes every paid ticket buyer into their city's Brevo + TextMagic list.
+// Safe to re-run: Brevo updates existing contacts (updateEnabled) and
+// TextMagic answers "already on file" for known numbers.
+//
+// Rewritten Nov 30 2026. The first version (Jul 7) ran while the Brevo sync
+// still sent unformatted phone numbers, which Brevo rejects along with the
+// whole contact — and it counted every buyer as "synced" regardless, because
+// the sync function returned nothing. A check on Nov 30 found 105 of 297
+// Cincinnati 2026 buyers and 572 of 800 Cleveland 2026 buyers missing from
+// their lists. It also read orders with one unpaginated select (1,000-row
+// cap; there are 1,536 paid orders) and joined phones with a huge .in() list.
+type Order = { customer_email: string | null; customer_name: string | null; event_city: string | null };
+type Account = { email: string | null; phone: string | null };
+
 export async function POST(req: NextRequest) {
   if (!verifyAdminToken(req)) return unauthorizedResponse();
+  const db = supabaseAdmin as unknown as SupabaseClient;
+  const city = (req.nextUrl.searchParams.get("city") || "").trim().toLowerCase();
 
-  const db = supabaseAdmin as any;
-  const { data: orders, error } = await db
-    .from("ticket_orders")
-    .select("customer_email, customer_name, event_city")
-    .eq("status", "paid");
+  let orders: Order[];
+  let accounts: Account[];
+  try {
+    [orders, accounts] = await Promise.all([
+      fetchAllRows<Order>((from, to) => {
+        let q = db.from("ticket_orders").select("customer_email, customer_name, event_city").eq("status", "paid").order("created_at", { ascending: true });
+        if (city) q = q.ilike("event_city", city);
+        return q.range(from, to);
+      }),
+      fetchAllRows<Account>((from, to) => db.from("customer_accounts").select("email, phone").not("phone", "is", null).order("id").range(from, to)),
+    ]);
+  } catch (err) {
+    return NextResponse.json({ error: (err as { message?: string })?.message || "Could not read orders" }, { status: 500 });
+  }
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  if (!orders?.length) return NextResponse.json({ ok: true, synced: 0 });
+  const phoneByEmail = new Map(accounts.filter((a) => a.email && a.phone).map((a) => [a.email!.trim().toLowerCase(), a.phone!]));
 
-  // Dedupe by email+city — no need to push the same buyer to the same list
-  // multiple times if they bought more than one order for that city.
+  // One push per buyer per city.
   const seen = new Set<string>();
-  const uniqueBuyers: { email: string; name: string; city: string }[] = [];
+  const buyers: { email: string; name: string; city: string }[] = [];
   for (const o of orders) {
-    if (!o.customer_email || !o.event_city) continue;
-    const key = `${o.customer_email.toLowerCase()}|${o.event_city.toLowerCase()}`;
+    const email = o.customer_email?.trim().toLowerCase();
+    if (!email || !o.event_city) continue;
+    const key = `${email}|${o.event_city.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    uniqueBuyers.push({ email: o.customer_email, name: o.customer_name || "", city: o.event_city });
+    buyers.push({ email, name: (o.customer_name || "").trim(), city: o.event_city });
   }
 
-  // Fetch phone numbers in bulk from customer_accounts by email
-  const emails = Array.from(new Set(uniqueBuyers.map(b => b.email.toLowerCase())));
-  const { data: accounts } = await db
-    .from("customer_accounts")
-    .select("email, phone")
-    .in("email", emails);
-  const phoneByEmail = new Map((accounts || []).map((a: any) => [a.email.toLowerCase(), a.phone]));
-
-  let synced = 0;
+  const byCity: Record<string, { buyers: number; added: number; failed: number }> = {};
   const failed: { email: string; city: string; error: string }[] = [];
+  const skipped = new Map<string, number>();
 
-  for (const buyer of uniqueBuyers) {
-    const nameParts = buyer.name.split(" ");
-    try {
-      await syncTicketBuyerToMarketingLists({
-        city: buyer.city,
-        email: buyer.email,
-        firstName: nameParts[0] || "",
-        lastName: nameParts.slice(1).join(" ") || undefined,
-        phone: (phoneByEmail.get(buyer.email.toLowerCase()) as string) || null,
-      });
-      synced++;
-    } catch (err: any) {
-      failed.push({ email: buyer.email, city: buyer.city, error: err?.message || "Unknown error" });
-    }
+  const BATCH = 12;
+  for (let i = 0; i < buyers.length; i += BATCH) {
+    await Promise.all(buyers.slice(i, i + BATCH).map(async (b) => {
+      const parts = b.name.split(/\s+/).filter(Boolean);
+      const info = { city: b.city, email: b.email, firstName: parts[0] || "", lastName: parts.slice(1).join(" ") || undefined, phone: phoneByEmail.get(b.email) || null };
+      const tally = (byCity[b.city] ??= { buyers: 0, added: 0, failed: 0 });
+      tally.buyers++;
+      const [brevo] = await Promise.all([syncTicketBuyerToBrevo(info), syncTicketBuyerToTextMagic(info)]);
+      if (brevo.ok) tally.added++;
+      else if (brevo.skipped) skipped.set(brevo.skipped, (skipped.get(brevo.skipped) ?? 0) + 1);
+      else { tally.failed++; failed.push({ email: b.email, city: b.city, error: brevo.error || "unknown" }); }
+    }));
   }
 
-  return NextResponse.json({ ok: true, totalOrders: orders.length, uniqueBuyers: uniqueBuyers.length, synced, failed });
+  return NextResponse.json({
+    ok: true,
+    paidOrders: orders.length,
+    uniqueBuyers: buyers.length,
+    byCity,
+    added: Object.values(byCity).reduce((n, c) => n + c.added, 0),
+    failed: failed.slice(0, 50),
+    failedCount: failed.length,
+    skipped: Object.fromEntries(skipped),
+  });
 }

@@ -384,20 +384,27 @@ function OrdersSection({ orders, loading, adminToken, onRefetch }: { orders: Ord
     if (!confirm("Push every paid ticket buyer (all cities, all-time) into the correct Brevo and TextMagic lists? This is safe to run more than once.")) return;
     setBackfilling(true);
     setBackfillStatus("");
-    try {
-      const res = await fetch("/api/admin/backfill-marketing-sync", {
-        method: "POST",
-        headers: { "x-admin-token": adminToken },
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setBackfillStatus(`Synced ${data.synced}/${data.uniqueBuyers} buyers${data.failed?.length ? ` — ${data.failed.length} failed` : ""}`);
-      } else {
-        setBackfillStatus(`Error: ${data.error || "failed"}`);
+    // One city per request so each stays well inside the 5-minute server limit.
+    const parts: string[] = [];
+    let rejected = 0;
+    for (const city of ["Cincinnati", "Cleveland", "Columbus", "Phoenix"]) {
+      setBackfillStatus(`Syncing ${city}…${parts.length ? ` (${parts.join(", ")})` : ""}`);
+      try {
+        const res = await fetch(`/api/admin/backfill-marketing-sync?city=${encodeURIComponent(city)}`, {
+          method: "POST",
+          headers: { "x-admin-token": adminToken },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { parts.push(`${city}: error ${data.error || res.status}`); continue; }
+        if (!data.uniqueBuyers) continue;
+        const skipped = Object.entries(data.skipped || {}).map(([why, n]) => `${n} skipped: ${why}`).join("; ");
+        parts.push(`${city} ${data.added}/${data.uniqueBuyers}${skipped ? ` (${skipped})` : ""}`);
+        rejected += data.failedCount || 0;
+      } catch (e) {
+        parts.push(`${city}: error ${e instanceof Error ? e.message : "failed"}`);
       }
-    } catch (e: any) {
-      setBackfillStatus(`Error: ${e?.message || "failed"}`);
     }
+    setBackfillStatus(`Brevo lists — ${parts.join(", ")}${rejected ? ` — ${rejected} rejected by Brevo` : ""}`);
     setBackfilling(false);
   };
 

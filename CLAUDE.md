@@ -787,6 +787,7 @@ TEXTMAGIC_LIST_ID_PHOENIX=...
 
 ### Marketing List Sync — Brevo + TextMagic
 - [x] Every paid ticket purchase (not brand packages or vendor payments) syncs to the correct per-city Brevo + TextMagic list (`src/lib/marketingSync.ts`)
+- [x] **Nov 30 2026 — the lists were badly incomplete.** Compared against Brevo directly: Cincinnati list **#29** held 192 of 297 Cincinnati 2026 buyers, Cleveland list **#33** held 228 of 800. Every missing buyer had a phone number and bought before Jul 29 2026 — the unformatted-phone bug fixed that day dropped them, and the Jul 7 backfill ran while it was live and reported all of them "synced". Rewrote `/api/admin/backfill-marketing-sync` (paginated, per-city `?city=`, counts real Brevo results) and made `syncTicketBuyerToBrevo()` return `{ok, error}` and retry without the phone if Brevo rejects it. Admin → Orders → **Backfill Marketing Lists** runs it city by city and shows `added/buyers` per city. To verify a list, pull it with the Brevo connector (`contacts_get_contacts`, `listIds:[N]`, 1000/page — results land in tool-results files) and diff against paid buyers by `event_id`.
 
 ### Brand Package / Contacts Integration
 - [x] Admin Brands → Contacts shows linked orders inline; rolling brand scroller pulls from paid `brand_package_orders`

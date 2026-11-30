@@ -42,14 +42,24 @@ interface BuyerInfo {
   phone?: string | null;
 }
 
-export async function syncTicketBuyerToBrevo({ city, email, firstName, lastName, phone }: BuyerInfo) {
+export type SyncResult = { ok: boolean; skipped?: string; error?: string };
+
+/**
+ * Adds/updates the buyer on their city's Brevo list. Returns what happened
+ * (never throws) so a backfill can count real failures instead of assuming
+ * success — the old version returned nothing, and a July 2026 backfill
+ * reported every buyer "synced" while Brevo had rejected hundreds of them.
+ */
+export async function syncTicketBuyerToBrevo({ city, email, firstName, lastName, phone }: BuyerInfo): Promise<SyncResult> {
   const apiKey = process.env.BREVO_API_KEY;
   const suffix = cityEnvSuffix(city);
-  if (!apiKey || !suffix || !email) return;
+  if (!apiKey) return { ok: false, skipped: "BREVO_API_KEY not set" };
+  if (!suffix) return { ok: false, skipped: `no Brevo list for city "${city}"` };
+  if (!email) return { ok: false, skipped: "no email" };
 
   const listIdRaw = process.env[`BREVO_LIST_ID_${suffix}`];
   const listId = listIdRaw ? parseInt(listIdRaw, 10) : NaN;
-  if (!listId) return;
+  if (!listId) return { ok: false, skipped: `BREVO_LIST_ID_${suffix} not set` };
 
   // Brevo's SMS attribute requires E.164 — an unnormalized number (e.g. a
   // raw "6142969373") makes Brevo reject the ENTIRE contact create, not just
@@ -57,8 +67,8 @@ export async function syncTicketBuyerToBrevo({ city, email, firstName, lastName,
   // the same way the TextMagic path already does.
   const e164Phone = phone ? toE164(phone) : null;
 
-  try {
-    const res = await fetch("https://api.brevo.com/v3/contacts", {
+  const send = (withPhone: boolean) =>
+    fetch("https://api.brevo.com/v3/contacts", {
       method: "POST",
       headers: { "Content-Type": "application/json", "api-key": apiKey },
       body: JSON.stringify({
@@ -66,17 +76,35 @@ export async function syncTicketBuyerToBrevo({ city, email, firstName, lastName,
         attributes: {
           FIRSTNAME: firstName || "",
           ...(lastName ? { LASTNAME: lastName } : {}),
-          ...(e164Phone ? { SMS: e164Phone } : {}),
+          ...(withPhone && e164Phone ? { SMS: e164Phone } : {}),
         },
         listIds: [listId],
         updateEnabled: true, // merge into existing contact if already present
       }),
     });
-    if (!res.ok) {
-      console.error(`Brevo ticket-buyer sync failed (${city}):`, res.status, await res.text());
+
+  try {
+    let res = await send(true);
+    // Any phone problem (bad format, or the number already belongs to another
+    // Brevo contact) fails the whole request. The email is what matters for
+    // the list, so try once more without the phone rather than lose the buyer.
+    if (!res.ok && e164Phone) {
+      const first = await res.text();
+      res = await send(false);
+      if (res.ok) return { ok: true };
+      const second = await res.text();
+      console.error(`Brevo ticket-buyer sync failed (${city}):`, res.status, first, "| without phone:", second);
+      return { ok: false, error: `${res.status} ${second}`.slice(0, 300) };
     }
+    if (!res.ok) {
+      const body = await res.text();
+      console.error(`Brevo ticket-buyer sync failed (${city}):`, res.status, body);
+      return { ok: false, error: `${res.status} ${body}`.slice(0, 300) };
+    }
+    return { ok: true };
   } catch (err) {
     console.error(`Brevo ticket-buyer sync threw (${city}):`, err);
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
