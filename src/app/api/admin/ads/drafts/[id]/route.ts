@@ -8,13 +8,16 @@ import { metaCheck, metaCreate } from "@/lib/metaAds";
 
 export const maxDuration = 60;
 
-// One draft: check | create | reject | restore. "create" is the only action
+type TextEdit = { primaryText?: string; headline?: string; cards?: { headline?: string; description?: string }[] };
+
+// One draft: check | create | reject | restore | edit_text. "create" is the only action
 // that writes to an ad account, and what it creates is PAUSED — turning it on
 // is a separate press on the campaign (POST /api/admin/ads/campaigns).
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   if (!verifyAdminToken(req)) return unauthorizedResponse();
   const { id } = await params;
-  const { action } = (await req.json().catch(() => ({}))) as { action?: string };
+  const body = (await req.json().catch(() => ({}))) as { action?: string; ads?: TextEdit[] };
+  const action = body.action;
   const db = supabaseAdmin as unknown as SupabaseClient;
   const now = new Date().toISOString();
 
@@ -25,6 +28,33 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (action === "reject" || action === "restore") {
     if (draft.status === "created") return NextResponse.json({ error: "Already created in the ad account — pause it there instead." }, { status: 409 });
     await db.from("ad_drafts").update({ status: action === "reject" ? "rejected" : "draft", reviewed_at: now, updated_at: now }).eq("id", id);
+    return NextResponse.json({ ok: true });
+  }
+  if (action === "edit_text") {
+    // Only the words change — images, links, audiences and budgets stay as proposed.
+    if (draft.status === "created") return NextResponse.json({ error: "Already created in the ad account — edit it in Ads Manager instead." }, { status: 409 });
+    if (draft.platform !== "meta") return NextResponse.json({ error: "Text editing is only for Meta drafts." }, { status: 400 });
+    const spec = structuredClone(draft.spec as MetaSpec);
+    const edits = Array.isArray(body.ads) ? body.ads : [];
+    if (edits.length !== spec.ads.length) return NextResponse.json({ error: "The draft changed — refresh and try again." }, { status: 409 });
+    const str = (v: unknown, fallback: string) => (typeof v === "string" ? v.trim() : fallback);
+    spec.ads = spec.ads.map((ad, i) => {
+      const e = edits[i] ?? {};
+      return {
+        ...ad,
+        primaryText: str(e.primaryText, ad.primaryText),
+        headline: str(e.headline, ad.headline),
+        ...(ad.cards ? { cards: ad.cards.map((c, j) => {
+          const ce = e.cards?.[j] ?? {};
+          const description = str(ce.description, c.description ?? "");
+          return { ...c, headline: str(ce.headline, c.headline), ...(description ? { description } : { description: undefined }) };
+        }) } : {}),
+      };
+    });
+    const problems = metaProblems(spec);
+    if (problems.length) return NextResponse.json({ error: `Not saved: ${problems.join(" ")}` }, { status: 400 });
+    // The last check was for the old words, so clear it.
+    await db.from("ad_drafts").update({ spec, last_check: null, updated_at: now }).eq("id", id);
     return NextResponse.json({ ok: true });
   }
   if (action !== "check" && action !== "create") return NextResponse.json({ error: "Unknown action" }, { status: 400 });

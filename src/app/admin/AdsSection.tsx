@@ -55,6 +55,7 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
     return r ? { ok: r === "connected", text: r === "connected" ? "Google Ads connected." : `Google Ads: ${r}` } : null;
   });
   const [view, setView] = useState<"proposed" | "created" | "rejected">("proposed");
+  const [editing, setEditing] = useState<{ id: string; ads: MetaAd[] } | null>(null);
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/admin/ads?platform=${platform}`, { headers: { "x-admin-token": adminToken }, cache: "no-store" });
@@ -89,6 +90,19 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
       setBusy(null);
     }
   };
+
+  const saveText = async () => {
+    if (!editing) return;
+    const ads = editing.ads.map(a => ({ primaryText: a.primaryText, headline: a.headline, cards: a.cards?.map(c => ({ headline: c.headline, description: c.description ?? "" })) }));
+    if (await post(`edit-${editing.id}`, `/api/admin/ads/drafts/${editing.id}`, { action: "edit_text", ads })) {
+      setEditing(null);
+      setNotice({ ok: true, text: "Text saved. Press Check with Meta again before creating." });
+      await refresh();
+    }
+  };
+  const setAd = (i: number, patch: Partial<MetaAd>) => setEditing(e => e && { ...e, ads: e.ads.map((a, k) => (k === i ? { ...a, ...patch } : a)) });
+  const setCard = (i: number, j: number, patch: Partial<MetaCardUi>) =>
+    setEditing(e => e && { ...e, ads: e.ads.map((a, k) => (k === i ? { ...a, cards: a.cards?.map((c, m) => (m === j ? { ...c, ...patch } : c)) } : a)) });
 
   const connectGoogle = async () => {
     const d = await post("connect", "/api/admin/ads/google/connect", {});
@@ -284,7 +298,7 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
                 {platform === "meta" && (
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     {d.spec.ads?.map(a => (
-                      <div key={a.name} className="rounded-xl border border-white/10 bg-black/30 overflow-hidden">
+                      <div key={a.name} className={`rounded-xl border border-white/10 bg-black/30 overflow-hidden ${a.cards?.length ? "sm:col-span-2 lg:col-span-3" : ""}`}>
                         <p className="px-3 pt-3 text-white/50 text-[11px] uppercase tracking-wider">{a.name}</p>
                         <p className="px-3 py-2 text-white/90 text-sm whitespace-pre-wrap">{a.primaryText}</p>
                         {a.cards?.length ? (
@@ -337,6 +351,40 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
                   <p className="text-green-400 text-sm">In {LABEL[platform]}, paused at creation{d.external_ids?.campaignId ? ` (campaign ${String(d.external_ids.campaignId)})` : ""}. Turn it on from the campaign list above.</p>
                 )}
 
+                {editing?.id === d.id && (
+                  <div className="rounded-xl border border-yellow-500/30 bg-yellow-500/[0.04] p-4 space-y-4">
+                    <p className="text-white font-semibold text-sm">Edit the words — images, audiences and budget stay the same.</p>
+                    {editing.ads.map((a, i) => (
+                      <div key={i} className="space-y-2">
+                        <p className="text-white/50 text-[11px] uppercase tracking-wider">{a.name}</p>
+                        <label className="block text-white/60 text-xs">Main text (above the images)
+                          <textarea value={a.primaryText} onChange={e => setAd(i, { primaryText: e.target.value })} rows={13}
+                            className="mt-1 w-full rounded-lg bg-black/40 border border-white/15 p-2 text-sm text-white" />
+                        </label>
+                        {!a.cards?.length && (
+                          <label className="block text-white/60 text-xs">Headline
+                            <input value={a.headline} onChange={e => setAd(i, { headline: e.target.value })} className="mt-1 w-full rounded-lg bg-black/40 border border-white/15 p-2 text-sm text-white" />
+                          </label>
+                        )}
+                        {a.cards?.map((c, j) => (
+                          <div key={j} className="grid gap-2 sm:grid-cols-[3rem_1fr_1fr] items-center">
+                            {/* eslint-disable-next-line @next/next/no-img-element -- ad creative thumbnail */}
+                            <img src={c.imageUrl} alt="" className="w-12 h-12 rounded object-cover" />
+                            <input value={c.headline} maxLength={45} onChange={e => setCard(i, j, { headline: e.target.value })} placeholder="Card headline (45 max)"
+                              className="rounded-lg bg-black/40 border border-white/15 p-2 text-sm text-white" />
+                            <input value={c.description ?? ""} maxLength={30} onChange={e => setCard(i, j, { description: e.target.value })} placeholder="Card line 2 (30 max)"
+                              className="rounded-lg bg-black/40 border border-white/15 p-2 text-sm text-white" />
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                    <div className="flex gap-2">
+                      <button onClick={saveText} disabled={busy !== null} className={`${btn} bg-yellow-500 hover:bg-yellow-400 text-black`}>{busy === `edit-${d.id}` ? "Saving…" : "Save text"}</button>
+                      <button onClick={() => setEditing(null)} disabled={busy !== null} className={`${btn} text-white/60 hover:text-white`}>Cancel</button>
+                    </div>
+                  </div>
+                )}
+
                 {d.status !== "created" && (
                   <div className="flex flex-wrap gap-2 pt-1">
                     {d.status !== "rejected" ? (
@@ -345,6 +393,10 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
                           className={`${btn} border border-white/15 text-white/80 hover:text-white`}>{busy === `check-${d.id}` ? "Checking…" : `Check with ${platform === "google" ? "Google" : "Meta"}`}</button>
                         <button onClick={() => draftAction(d, "create")} disabled={busy !== null || !data.connected || d.problems.length > 0}
                           className={`${btn} bg-yellow-500 hover:bg-yellow-400 text-black`}>{busy === `create-${d.id}` ? "Creating…" : `Create in ${LABEL[platform]} (paused)`}</button>
+                        {platform === "meta" && editing?.id !== d.id && (
+                          <button onClick={() => setEditing({ id: d.id, ads: structuredClone(d.spec.ads ?? []) })} disabled={busy !== null}
+                            className={`${btn} border border-white/15 text-white/80 hover:text-white`}>Edit text</button>
+                        )}
                         <button onClick={() => draftAction(d, "reject")} disabled={busy !== null} className={`${btn} text-white/50 hover:text-red-400`}>Reject</button>
                       </>
                     ) : (
