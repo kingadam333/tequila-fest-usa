@@ -389,7 +389,7 @@ function OrdersSection({ orders, loading, adminToken, onRefetch }: { orders: Ord
     let rejected = 0;
     for (const city of ["Cincinnati", "Cleveland", "Columbus", "Phoenix"]) {
       let offset: number | null = 0;
-      let added = 0, total = 0, cityRejected = 0;
+      let added = 0, total = 0, cityRejected = 0, texts = 0, textTotal = 0, textRejected = 0;
       const skippedWhy = new Map<string, number>();
       let failedMsg = "";
       while (offset !== null) {
@@ -399,11 +399,12 @@ function OrdersSection({ orders, loading, adminToken, onRefetch }: { orders: Ord
             method: "POST",
             headers: { "x-admin-token": adminToken },
           });
-          const data: { error?: string; uniqueBuyers?: number; byCity?: Record<string, { added: number }>; failedCount?: number; skipped?: Record<string, number>; nextOffset?: number | null } = await res.json().catch(() => ({}));
+          const data: { error?: string; uniqueBuyers?: number; byCity?: Record<string, { added: number }>; failedCount?: number; skipped?: Record<string, number>; nextOffset?: number | null; textMagic?: { added: number; withPhone: number; failedCount: number } } = await res.json().catch(() => ({}));
           if (!res.ok) { failedMsg = `error ${data.error || res.status}`; break; }
           total = data.uniqueBuyers || 0;
           for (const v of Object.values(data.byCity || {}) as { added: number }[]) added += v.added;
           cityRejected += data.failedCount || 0;
+          texts += data.textMagic?.added || 0; textTotal += data.textMagic?.withPhone || 0; textRejected += data.textMagic?.failedCount || 0;
           for (const [why, n] of Object.entries(data.skipped || {})) skippedWhy.set(why, (skippedWhy.get(why) ?? 0) + Number(n));
           offset = data.nextOffset ?? null;
         } catch (e) {
@@ -414,10 +415,10 @@ function OrdersSection({ orders, loading, adminToken, onRefetch }: { orders: Ord
       if (failedMsg) { parts.push(`${city}: ${failedMsg}`); continue; }
       if (!total) continue;
       const skipped = [...skippedWhy].map(([why, n]) => `${n} skipped: ${why}`).join("; ");
-      parts.push(`${city} ${added}/${total}${skipped ? ` (${skipped})` : ""}`);
+      parts.push(`${city} email ${added}/${total}, text ${texts}/${textTotal}${textRejected ? ` (${textRejected} text failed)` : ""}${skipped ? ` (${skipped})` : ""}`);
       rejected += cityRejected;
     }
-    setBackfillStatus(`Brevo lists — ${parts.join(", ")}${rejected ? ` — ${rejected} rejected by Brevo` : ""}`);
+    setBackfillStatus(`Lists — ${parts.join(", ")}${rejected ? ` — ${rejected} rejected by Brevo` : ""}`);
     setBackfilling(false);
   };
 

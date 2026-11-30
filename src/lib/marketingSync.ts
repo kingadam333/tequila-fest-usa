@@ -110,38 +110,91 @@ export async function syncTicketBuyerToBrevo({ city, email, firstName, lastName,
   }
 }
 
-export async function syncTicketBuyerToTextMagic({ city, email, firstName, lastName, phone }: BuyerInfo) {
+/**
+ * Puts the buyer on their city's TextMagic list. Creating a contact that
+ * TextMagic already has (same phone or email — anyone from an earlier event)
+ * fails with 400 "already exists", and until Nov 30 2026 that was the end of
+ * it: repeat customers were never added to the new city's list. Now an
+ * existing phone is looked up and assigned to the list; an email-only clash
+ * is retried without the email so the number still gets on the list.
+ * Endpoints per TextMagic's official SDK (textmagic-client): GET
+ * /contacts/phone/{phone}, PUT /lists/{id}/contacts {contacts: "id,id"}
+ * (adds to the list without removing anyone).
+ */
+export async function syncTicketBuyerToTextMagic({ city, email, firstName, lastName, phone }: BuyerInfo): Promise<SyncResult> {
   const username = process.env.TEXTMAGIC_USERNAME;
   const apiKey = process.env.TEXTMAGIC_API_KEY;
   const suffix = cityEnvSuffix(city);
-  if (!username || !apiKey || !suffix) return;
+  if (!username || !apiKey) return { ok: false, skipped: "TextMagic credentials not set" };
+  if (!suffix) return { ok: false, skipped: `no TextMagic list for city "${city}"` };
 
   const listId = process.env[`TEXTMAGIC_LIST_ID_${suffix}`];
+  if (!listId) return { ok: false, skipped: `TEXTMAGIC_LIST_ID_${suffix} not set` };
   const e164 = phone ? toE164(phone) : null;
-  if (!listId || !e164) return; // TextMagic requires a phone number
+  if (!e164) return { ok: false, skipped: "no phone number" }; // TextMagic requires one
 
-  try {
-    const res = await fetch("https://rest.textmagic.com/api/v2/contacts/normalized", {
+  const base = "https://rest.textmagic.com/api/v2";
+  const headers = {
+    "Content-Type": "application/json",
+    Authorization: `Basic ${Buffer.from(`${username}:${apiKey}`).toString("base64")}`,
+  };
+  // TextMagic also rate-limits; wait and retry a few times on 429.
+  const call = async (path: string, init: RequestInit = {}) => {
+    let res: Response = await fetch(`${base}${path}`, { ...init, headers });
+    for (let attempt = 0; res.status === 429 && attempt < 5; attempt++) {
+      await new Promise((r) => setTimeout(r, (2 + attempt * 2) * 1000));
+      res = await fetch(`${base}${path}`, { ...init, headers });
+    }
+    return res;
+  };
+  const create = (withEmail: boolean) =>
+    call("/contacts/normalized", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Basic ${Buffer.from(`${username}:${apiKey}`).toString("base64")}`,
-      },
       body: JSON.stringify({
         phone: e164,
         firstName: firstName || "",
         ...(lastName ? { lastName } : {}),
-        ...(email ? { email } : {}),
+        ...(withEmail && email ? { email } : {}),
         lists: listId,
       }),
     });
-    if (!res.ok) {
-      // TextMagic returns 400 for a phone already on file — expected for
-      // repeat buyers, not worth alarming on, but still worth a log line.
-      console.error(`TextMagic ticket-buyer sync failed (${city}):`, res.status, await res.text());
+
+  try {
+    let res = await create(true);
+    if (res.ok) return { ok: true };
+    let body = await res.text();
+
+    if (res.status === 400 && /phone[^}]*already exists/i.test(body)) {
+      const found = await call(`/contacts/phone/${encodeURIComponent(e164.replace(/^\+/, ""))}`);
+      if (!found.ok) {
+        const err = `lookup ${found.status} ${await found.text()}`.slice(0, 300);
+        console.error(`TextMagic ticket-buyer sync failed (${city}):`, err);
+        return { ok: false, error: err };
+      }
+      const contact = (await found.json()) as { id?: number };
+      if (!contact.id) return { ok: false, error: "phone exists but lookup returned no id" };
+      const assign = await call(`/lists/${encodeURIComponent(listId)}/contacts`, {
+        method: "PUT",
+        body: JSON.stringify({ contacts: String(contact.id) }),
+      });
+      if (assign.ok) return { ok: true };
+      const err = `assign ${assign.status} ${await assign.text()}`.slice(0, 300);
+      console.error(`TextMagic ticket-buyer sync failed (${city}):`, err);
+      return { ok: false, error: err };
     }
+
+    if (res.status === 400 && email && /email[^}]*already exists/i.test(body)) {
+      res = await create(false);
+      if (res.ok) return { ok: true };
+      body = await res.text();
+    }
+
+    const err = `${res.status} ${body}`.slice(0, 300);
+    console.error(`TextMagic ticket-buyer sync failed (${city}):`, err);
+    return { ok: false, error: err };
   } catch (err) {
     console.error(`TextMagic ticket-buyer sync threw (${city}):`, err);
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 

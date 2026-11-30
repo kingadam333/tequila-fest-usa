@@ -61,8 +61,9 @@ export async function POST(req: NextRequest) {
     buyers.push({ email, name: (o.customer_name || "").trim(), city: o.event_city });
   }
 
-  const byCity: Record<string, { buyers: number; added: number; failed: number }> = {};
+  const byCity: Record<string, { buyers: number; added: number; failed: number; withPhone: number; texts: number; textFailed: number }> = {};
   const failed: { email: string; city: string; error: string }[] = [];
+  const textFailed: { email: string; city: string; error: string }[] = [];
   const skipped = new Map<string, number>();
 
   // 3 at a time: the first version sent 12 at once and Brevo answered 429 to
@@ -73,9 +74,11 @@ export async function POST(req: NextRequest) {
     await Promise.all(chunk.slice(i, i + BATCH).map(async (b) => {
       const parts = b.name.split(/\s+/).filter(Boolean);
       const info = { city: b.city, email: b.email, firstName: parts[0] || "", lastName: parts.slice(1).join(" ") || undefined, phone: phoneByEmail.get(b.email) || null };
-      const tally = (byCity[b.city] ??= { buyers: 0, added: 0, failed: 0 });
+      const tally = (byCity[b.city] ??= { buyers: 0, added: 0, failed: 0, withPhone: 0, texts: 0, textFailed: 0 });
       tally.buyers++;
-      const [brevo] = await Promise.all([syncTicketBuyerToBrevo(info), syncTicketBuyerToTextMagic(info)]);
+      const [brevo, text] = await Promise.all([syncTicketBuyerToBrevo(info), syncTicketBuyerToTextMagic(info)]);
+      if (text.ok) { tally.withPhone++; tally.texts++; }
+      else if (!text.skipped) { tally.withPhone++; tally.textFailed++; textFailed.push({ email: b.email, city: b.city, error: text.error || "unknown" }); }
       if (brevo.ok) tally.added++;
       else if (brevo.skipped) skipped.set(brevo.skipped, (skipped.get(brevo.skipped) ?? 0) + 1);
       else { tally.failed++; failed.push({ email: b.email, city: b.city, error: brevo.error || "unknown" }); }
@@ -92,6 +95,7 @@ export async function POST(req: NextRequest) {
     added: Object.values(byCity).reduce((n, c) => n + c.added, 0),
     failed: failed.slice(0, 50),
     failedCount: failed.length,
+    textMagic: { added: Object.values(byCity).reduce((n, c) => n + c.texts, 0), withPhone: Object.values(byCity).reduce((n, c) => n + c.withPhone, 0), failed: textFailed.slice(0, 50), failedCount: textFailed.length },
     skipped: Object.fromEntries(skipped),
   });
 }
