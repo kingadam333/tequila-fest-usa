@@ -1,4 +1,4 @@
-// Shared pieces for Admin → Google Ads / Meta Ads. Server-only.
+// Shared pieces for Admin → Google Ads / Meta Ads. Safe in the browser (the admin page imports it); server-only crypto is in adsSeal.ts.
 //
 // How this works (Nov 2026): Claude writes ads as rows in `ad_drafts` (spec =
 // the full ad, rationale = why). The admin page shows each draft word for word
@@ -6,7 +6,6 @@
 // "Create … (paused)", and turning it on is a second, separate press. Modelled
 // on the Google Ads admin in the one-million-hearts repo, with drafts in the DB
 // instead of in code so new ads don't need a deploy.
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "crypto";
 
 export type AdPlatform = "google" | "meta";
 
@@ -44,12 +43,37 @@ export type MetaCity = keyof typeof META_CITY_IDENTITY;
  *  ever lists or switches campaigns whose name says Tequila Fest. */
 export const isTequilaFestCampaign = (name: string) => /teq(uila)?\s*fest/i.test(name);
 
+export type MetaAdSet = {
+  name: string;
+  locations: AdLocation[];
+  audiences?: { id: string; name: string }[];
+  excludeAudiences?: { id: string; name: string }[];
+};
+
+/** The ad sets a Meta draft creates (the single-ad-set shape is one of them). */
+export function metaAdSets(spec: MetaSpec): MetaAdSet[] {
+  if (spec?.adSets?.length) return spec.adSets;
+  return [{ name: "ad set", locations: spec?.locations ?? [], audiences: spec?.audiences, excludeAudiences: spec?.excludeAudiences }];
+}
+
+/** "$150 total" / "$15/day" for a Meta or Google draft. */
+export function budgetLabel(spec: { dailyBudget?: number; lifetimeBudget?: number }): string {
+  const m = (n: number) => `$${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+  return spec?.lifetimeBudget ? `${m(spec.lifetimeBudget)} total` : spec?.dailyBudget ? `${m(spec.dailyBudget)}/day` : "no budget";
+}
+
 export type MetaSpec = {
   city?: MetaCity; // which city's Page / Instagram the ads post as
-  dailyBudget: number; // dollars, set on the campaign (Advantage campaign budget)
+  // Set exactly one, in dollars, on the campaign (Advantage campaign budget —
+  // Meta splits it between the ad sets). A total budget needs an endDate.
+  dailyBudget?: number;
+  lifetimeBudget?: number;
   startDate?: string; // YYYY-MM-DD; omitted = starts when turned on
   endDate?: string;
-  locations: AdLocation[];
+  // One ad set: use locations/audiences/excludeAudiences below. Several (e.g.
+  // "past fans" + "general Cincinnati"): list them in adSets instead.
+  adSets?: MetaAdSet[];
+  locations?: AdLocation[];
   ageMin?: number; // never below 21 — alcohol
   ageMax?: number;
   // The owner's saved Custom/Lookalike audiences (Meta audience ids). With
@@ -125,13 +149,24 @@ export function googleProblems(spec: GoogleSearchSpec): string[] {
 
 /** Meta's limits for a link ad plus the alcohol rules this business has to follow. Empty = ready. */
 export function metaProblems(spec: MetaSpec): string[] {
-  const p = [...budgetProblems(spec?.dailyBudget), ...locationProblems(spec?.locations)];
+  const p: string[] = [];
+  if (spec?.dailyBudget !== undefined && spec?.lifetimeBudget !== undefined) p.push("Set a daily budget or a total budget, not both.");
+  else if (spec?.lifetimeBudget !== undefined) {
+    if (!(typeof spec.lifetimeBudget === "number" && spec.lifetimeBudget >= 10)) p.push("Total budget must be at least $10.");
+    else if (spec.lifetimeBudget > 5000) p.push(`Total budget $${spec.lifetimeBudget} is over the $5,000 safety limit — raise it in code on purpose.`);
+    if (!spec.endDate) p.push("A total budget needs an end date.");
+  } else p.push(...budgetProblems(spec?.dailyBudget as number));
+  const sets = metaAdSets(spec);
+  if (sets.length > 5) p.push("At most 5 ad sets per draft.");
+  for (const s of sets) {
+    p.push(...locationProblems(s.locations).map((x) => (sets.length > 1 ? `Ad set "${s.name}": ${x}` : x)));
+    for (const a of [...(s.audiences ?? []), ...(s.excludeAudiences ?? [])]) {
+      if (!a || !/^\d{6,25}$/.test(String(a.id))) p.push(`Audience "${a?.name ?? "?"}" needs a numeric Meta audience id.`);
+    }
+  }
   if (spec?.ageMin !== undefined && spec.ageMin < 21) p.push("Minimum age is below 21 — alcohol ads must target 21+.");
   if (spec?.ageMax !== undefined && (spec.ageMax < 21 || spec.ageMax > 65)) p.push("Maximum age must be 21–65.");
   if (spec?.city !== undefined && !(spec.city in META_CITY_IDENTITY)) p.push(`Unknown city "${spec.city}".`);
-  for (const a of [...(spec?.audiences ?? []), ...(spec?.excludeAudiences ?? [])]) {
-    if (!a || !/^\d{6,25}$/.test(String(a.id))) p.push(`Audience "${a?.name ?? "?"}" needs a numeric Meta audience id.`);
-  }
   for (const d of [spec?.startDate, spec?.endDate]) if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) p.push(`Date "${d}" must be YYYY-MM-DD.`);
   if (spec?.startDate && spec?.endDate && spec.endDate <= spec.startDate) p.push("End date must be after the start date.");
   if (!Array.isArray(spec?.ads) || !spec.ads.length) return [...p, "No ads."];
@@ -148,36 +183,13 @@ export function metaProblems(spec: MetaSpec): string[] {
   return p;
 }
 
-// ── keeping the Google sign-in ────────────────────────────────────────────────
-// Sealed with a key derived from the OAuth client secret, which lives only in
-// Vercel, so the database alone can't reach the ad account.
-const keyFrom = (secret: string) => createHash("sha256").update(`tfusa-ads:${secret}`).digest();
-
-export function seal(secret: string, value: unknown): string {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", keyFrom(secret), iv);
-  const body = Buffer.concat([cipher.update(JSON.stringify(value), "utf8"), cipher.final()]);
-  return [iv, cipher.getAuthTag(), body].map((b) => b.toString("base64url")).join(".");
-}
-
-export function unseal<T>(secret: string, sealed: string): T | null {
-  try {
-    const [iv, tag, body] = sealed.split(".").map((p) => Buffer.from(p, "base64url"));
-    const decipher = createDecipheriv("aes-256-gcm", keyFrom(secret), iv);
-    decipher.setAuthTag(tag);
-    return JSON.parse(Buffer.concat([decipher.update(body), decipher.final()]).toString("utf8")) as T;
-  } catch {
-    return null; // secret changed or value altered: treat as not connected
-  }
-}
-
 /** Last-30-day row for the admin table, the same shape for both platforms. */
 export type CampaignRow = {
   id: string;
   name: string;
   status: string; // ENABLED/PAUSED (Google) or ACTIVE/PAUSED (Meta), as the platform says
   type?: string;
-  dailyBudget: number | null; // dollars
+  lifetimeBudget?: number | null; dailyBudget: number | null; // dollars
   spend: number; // dollars
   impressions: number;
   clicks: number;

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, ExternalLink, Pause, Play, RefreshCw } from "lucide-react";
+import { budgetLabel, metaAdSets, type MetaSpec } from "@/lib/adsShared";
 
 // Admin → Google Ads / Meta Ads. Claude proposes ads as drafts (ad_drafts);
 // nothing reaches the ad account until a button here is pressed, what gets
@@ -11,13 +12,14 @@ type Platform = "google" | "meta";
 type Location = { label: string; lat: number; lng: number; radiusMiles: number };
 type GoogleGroup = { name: string; url: string; path?: [string, string]; keywords: [string, string][]; headlines: string[]; descriptions: string[] };
 type MetaAd = { name: string; primaryText: string; headline: string; description?: string; imageUrl: string; link: string; cta?: string };
-type Spec = { dailyBudget: number; locations: Location[]; negatives?: string[]; groups?: GoogleGroup[]; ads?: MetaAd[]; startDate?: string; endDate?: string; ageMin?: number; ageMax?: number; audiences?: { id: string; name: string }[]; excludeAudiences?: { id: string; name: string }[] };
+type Audience = { id: string; name: string };
+type Spec = { dailyBudget?: number; lifetimeBudget?: number; adSets?: { name: string; locations: Location[]; audiences?: Audience[]; excludeAudiences?: Audience[] }[]; locations?: Location[]; negatives?: string[]; groups?: GoogleGroup[]; ads?: MetaAd[]; startDate?: string; endDate?: string; ageMin?: number; ageMax?: number; audiences?: { id: string; name: string }[]; excludeAudiences?: { id: string; name: string }[] };
 type Draft = {
   id: string; name: string; rationale: string | null; spec: Spec; status: "draft" | "created" | "rejected" | "error";
   external_ids: Record<string, unknown> | null; last_error: string | null; last_check: { ok: boolean; message: string; at: string } | null;
   created_at: string; launched_at: string | null; problems: string[];
 };
-type Campaign = { id: string; name: string; status: string; type?: string; dailyBudget: number | null; spend: number; impressions: number; clicks: number; conversions: number; conversionValue: number };
+type Campaign = { id: string; name: string; status: string; type?: string; dailyBudget: number | null; lifetimeBudget?: number | null; spend: number; impressions: number; clicks: number; conversions: number; conversionValue: number };
 type Data = {
   missingEnv: string[]; connected: boolean; account: string; redirectUri: string | null;
   campaigns: Campaign[] | null; campaignsError: string | null; drafts: Draft[];
@@ -99,7 +101,7 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
   const toggleCampaign = async (c: Campaign) => {
     const on = !isOn(c.status);
     const msg = on
-      ? `Turn ON "${c.name}"?${c.dailyBudget ? ` It can spend up to about ${money(c.dailyBudget)} a day.` : ""}`
+      ? `Turn ON "${c.name}"?${c.dailyBudget ? ` It can spend up to about ${money(c.dailyBudget)} a day.` : c.lifetimeBudget ? ` It can spend up to ${money(c.lifetimeBudget)} in total.` : ""}`
       : `Pause "${c.name}"?`;
     if (!confirm(msg)) return;
     const d = await post(`camp-${c.id}`, "/api/admin/ads/campaigns", { platform, id: c.id, on });
@@ -107,7 +109,7 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
   };
 
   const draftAction = async (d: Draft, action: "check" | "create" | "reject" | "restore") => {
-    if (action === "create" && !confirm(`Create "${d.name}" in ${LABEL[platform]}?\n\nIt is created PAUSED — nothing spends until you press Turn on in the campaign list. Daily budget once on: ${money(d.spec.dailyBudget)}.`)) return;
+    if (action === "create" && !confirm(`Create "${d.name}" in ${LABEL[platform]}?\n\nIt is created PAUSED — nothing spends until you press Turn on in the campaign list. Budget once on: ${budgetLabel(d.spec)}.`)) return;
     if (action === "reject" && !confirm(`Reject "${d.name}"? It stays here under Rejected and can be restored.`)) return;
     const r = await post(`${action}-${d.id}`, `/api/admin/ads/drafts/${d.id}`, { action });
     if (r) { setNotice({ ok: true, text: r.message || "Done." }); await refresh(); }
@@ -196,7 +198,7 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
                         <tr key={c.id} className="border-t border-white/5 text-white/85">
                           <td className="py-2 pr-2"><p className="font-semibold text-white">{c.name}</p>{c.type && <p className="text-white/40 text-[11px]">{c.type}</p>}</td>
                           <td className="py-2 px-2"><span className={`text-[11px] rounded-full px-2 py-0.5 border ${isOn(c.status) ? "border-green-500/30 bg-green-500/10 text-green-400" : "border-white/15 text-white/60"}`}>{c.status}</span></td>
-                          <td className="py-2 px-2 text-right">{c.dailyBudget != null ? money(c.dailyBudget) : "–"}</td>
+                          <td className="py-2 px-2 text-right">{c.dailyBudget != null ? money(c.dailyBudget) : c.lifetimeBudget != null ? `${money(c.lifetimeBudget)} total` : "–"}</td>
                           <td className="py-2 px-2 text-right">{money(c.spend)}</td>
                           <td className="py-2 px-2 text-right">{c.clicks.toLocaleString()}</td>
                           <td className="py-2 px-2 text-right">{c.conversions.toLocaleString(undefined, { maximumFractionDigits: 1 })}</td>
@@ -240,7 +242,7 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
                   <div>
                     <p className="text-white font-bold text-lg">{d.name}</p>
                     <p className="text-white/60 text-xs">
-                      Proposed {when(d.created_at)} · {money(d.spec.dailyBudget)}/day
+                      Proposed {when(d.created_at)} · {budgetLabel(d.spec)}
                       {d.spec.startDate && ` · from ${d.spec.startDate}`}{d.spec.endDate && ` to ${d.spec.endDate}`}
                       {d.launched_at && ` · created ${when(d.launched_at)}`}
                     </p>
@@ -252,12 +254,21 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
 
                 {d.rationale && <p className="text-white/80 text-sm whitespace-pre-wrap border-l-2 border-yellow-500/40 pl-3">{d.rationale}</p>}
 
-                <p className="text-white/70 text-sm">
-                  <span className="text-white/50">Where:</span> {d.spec.locations?.map(l => `${l.label} (${l.radiusMiles} mi)`).join(" · ") || "—"}
-                  {platform === "meta" && <> · <span className="text-white/50">Ages:</span> {Math.max(21, d.spec.ageMin ?? 21)}–{d.spec.ageMax ?? "65+"}</>}
-                  {!!d.spec.audiences?.length && <><br /><span className="text-white/50">Audiences:</span> {d.spec.audiences.map(a => a.name).join(", ")}</>}
-                  {!!d.spec.excludeAudiences?.length && <><br /><span className="text-white/50">Excluding:</span> {d.spec.excludeAudiences.map(a => a.name).join(", ")}</>}
-                </p>
+                {platform === "google" ? (
+                  <p className="text-white/70 text-sm"><span className="text-white/50">Where:</span> {d.spec.locations?.map(l => `${l.label} (${l.radiusMiles} mi)`).join(" · ") || "—"}</p>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="text-white/70 text-sm"><span className="text-white/50">Ages:</span> {Math.max(21, d.spec.ageMin ?? 21)}–{d.spec.ageMax ?? "65+"}</p>
+                    {metaAdSets(d.spec as unknown as MetaSpec).map(s => (
+                      <div key={s.name} className="rounded-lg border border-white/10 px-3 py-2 text-sm text-white/75">
+                        <p className="text-white font-semibold">Ad set: {s.name}</p>
+                        <p><span className="text-white/50">Where:</span> {s.locations?.map(l => `${l.label} (${l.radiusMiles} mi)`).join(" · ") || "—"}</p>
+                        <p><span className="text-white/50">Who:</span> {s.audiences?.length ? s.audiences.map(a => a.name).join(", ") : "Everyone 21+ in that area"}</p>
+                        {!!s.excludeAudiences?.length && <p><span className="text-white/50">Excluding:</span> {s.excludeAudiences.map(a => a.name).join(", ")}</p>}
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {platform === "google" && d.spec.groups?.map(g => (
                   <div key={g.name} className="rounded-xl border border-white/10 p-4 space-y-2">

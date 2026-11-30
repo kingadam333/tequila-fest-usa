@@ -12,7 +12,7 @@
 // Alcohol: every ad set targets 21+ (Meta's alcohol policy requires age
 // targeting at or above the local legal age), and optimises for the pixel's
 // Purchase event — the same `purchase` the site already sends through GTM.
-import { META_CITY_IDENTITY, isTequilaFestCampaign, type CampaignRow, type MetaSpec } from "@/lib/adsShared";
+import { META_CITY_IDENTITY, isTequilaFestCampaign, metaAdSets, type CampaignRow, type MetaAdSet, type MetaSpec } from "@/lib/adsShared";
 
 const env = () => ({
   token: process.env.META_ADS_ACCESS_TOKEN || "",
@@ -84,6 +84,7 @@ export async function metaCampaigns(): Promise<CampaignRow[]> {
       status: String(c.effective_status ?? c.status ?? ""),
       type: String(c.objective ?? ""),
       dailyBudget: c.daily_budget ? num(c.daily_budget) / 100 : null,
+      lifetimeBudget: c.lifetime_budget ? num(c.lifetime_budget) / 100 : null,
       spend: num(ins.spend),
       impressions: num(ins.impressions),
       clicks: num(ins.clicks),
@@ -99,18 +100,21 @@ const campaignParams = (name: string, spec: MetaSpec) => ({
   status: "PAUSED",
   special_ad_categories: [],
   buying_type: "AUCTION",
-  daily_budget: String(Math.round(spec.dailyBudget * 100)), // cents; Advantage campaign budget
+  // cents; Advantage campaign budget (Meta splits it across the ad sets)
+  ...(spec.lifetimeBudget
+    ? { lifetime_budget: String(Math.round(spec.lifetimeBudget * 100)) }
+    : { daily_budget: String(Math.round((spec.dailyBudget ?? 0) * 100)) }),
   bid_strategy: "LOWEST_COST_WITHOUT_CAP",
 });
 
-const targeting = (spec: MetaSpec) => ({
+const targeting = (spec: MetaSpec, set: MetaAdSet) => ({
   geo_locations: {
-    custom_locations: spec.locations.map((l) => ({ latitude: l.lat, longitude: l.lng, radius: l.radiusMiles, distance_unit: "mile" })),
+    custom_locations: set.locations.map((l) => ({ latitude: l.lat, longitude: l.lng, radius: l.radiusMiles, distance_unit: "mile" })),
   },
   age_min: Math.max(21, spec.ageMin ?? 21),
   ...(spec.ageMax ? { age_max: spec.ageMax } : {}),
-  ...(spec.audiences?.length ? { custom_audiences: spec.audiences.map((a) => ({ id: a.id })) } : {}),
-  ...(spec.excludeAudiences?.length ? { excluded_custom_audiences: spec.excludeAudiences.map((a) => ({ id: a.id })) } : {}),
+  ...(set.audiences?.length ? { custom_audiences: set.audiences.map((a) => ({ id: a.id })) } : {}),
+  ...(set.excludeAudiences?.length ? { excluded_custom_audiences: set.excludeAudiences.map((a) => ({ id: a.id })) } : {}),
   // Keep Meta from widening the audience past the 21+ / location limits above.
   targeting_automation: { advantage_audience: 0 },
 });
@@ -160,23 +164,8 @@ export async function metaCreate(name: string, spec: MetaSpec) {
   const campaign = await graph(`act_${e.account}/campaigns`, { method: "POST", params: campaignParams(name, spec) });
   const campaignId = String(campaign.id);
   try {
-    const adSet = await graph(`act_${e.account}/adsets`, {
-      method: "POST",
-      params: {
-        name: `${name} — ad set`,
-        campaign_id: campaignId,
-        status: "PAUSED",
-        billing_event: "IMPRESSIONS",
-        optimization_goal: "OFFSITE_CONVERSIONS",
-        promoted_object: { pixel_id: e.pixelId, custom_event_type: "PURCHASE" },
-        targeting: targeting(spec),
-        ...(spec.startDate ? { start_time: `${spec.startDate}T00:00:00-0500` } : {}),
-        ...(spec.endDate ? { end_time: `${spec.endDate}T23:59:00-0500` } : {}),
-      },
-    });
-    const adSetId = String(adSet.id);
+    // Creatives are made once and shared by every ad set's copy of each ad.
     const creativeIds: string[] = [];
-    const adIds: string[] = [];
     for (const ad of spec.ads) {
       const imageHash = await uploadImage(ad.imageUrl);
       const creative = await graph(`act_${e.account}/adcreatives`, {
@@ -198,13 +187,34 @@ export async function metaCreate(name: string, spec: MetaSpec) {
         },
       });
       creativeIds.push(String(creative.id));
-      const created = await graph(`act_${e.account}/ads`, {
-        method: "POST",
-        params: { name: ad.name, adset_id: adSetId, creative: { creative_id: String(creative.id) }, status: "PAUSED" },
-      });
-      adIds.push(String(created.id));
     }
-    return { campaignId, adSetId, creativeIds, adIds };
+    const adSetIds: string[] = [];
+    const adIds: string[] = [];
+    for (const set of metaAdSets(spec)) {
+      const adSet = await graph(`act_${e.account}/adsets`, {
+        method: "POST",
+        params: {
+          name: `${name} — ${set.name}`,
+          campaign_id: campaignId,
+          status: "PAUSED",
+          billing_event: "IMPRESSIONS",
+          optimization_goal: "OFFSITE_CONVERSIONS",
+          promoted_object: { pixel_id: e.pixelId, custom_event_type: "PURCHASE" },
+          targeting: targeting(spec, set),
+          ...(spec.startDate ? { start_time: `${spec.startDate}T00:00:00-0500` } : {}),
+          ...(spec.endDate ? { end_time: `${spec.endDate}T23:59:00-0500` } : {}),
+        },
+      });
+      adSetIds.push(String(adSet.id));
+      for (const [i, ad] of spec.ads.entries()) {
+        const created = await graph(`act_${e.account}/ads`, {
+          method: "POST",
+          params: { name: `${set.name} — ${ad.name}`, adset_id: String(adSet.id), creative: { creative_id: creativeIds[i] }, status: "PAUSED" },
+        });
+        adIds.push(String(created.id));
+      }
+    }
+    return { campaignId, adSetIds, creativeIds, adIds };
   } catch (err) {
     await graph(campaignId, { method: "DELETE" }).catch(() => {});
     throw err;

@@ -9,7 +9,8 @@
 // Admin → Google Ads → Connect.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
-import { seal, unseal, type CampaignRow, type GoogleSearchSpec } from "@/lib/adsShared";
+import { type CampaignRow, type GoogleSearchSpec } from "@/lib/adsShared";
+import { seal, unseal } from "@/lib/adsSeal";
 
 const ADS_API = "https://googleads.googleapis.com/v26";
 const SCOPE = "https://www.googleapis.com/auth/adwords";
