@@ -11,9 +11,10 @@ import { budgetLabel, metaAdSets, type MetaSpec } from "@/lib/adsShared";
 type Platform = "google" | "meta";
 type Location = { label: string; lat: number; lng: number; radiusMiles: number };
 type GoogleGroup = { name: string; url: string; path?: [string, string]; keywords: [string, string][]; headlines: string[]; descriptions: string[] };
-type MetaAd = { name: string; primaryText: string; headline: string; description?: string; imageUrl: string; link: string; cta?: string };
+type MetaCardUi = { imageUrl: string; headline: string; description?: string; link?: string };
+type MetaAd = { name: string; primaryText: string; headline: string; description?: string; imageUrl?: string; cards?: MetaCardUi[]; link: string; cta?: string };
 type Audience = { id: string; name: string };
-type Spec = { dailyBudget?: number; lifetimeBudget?: number; adSets?: { name: string; locations: Location[]; audiences?: Audience[]; excludeAudiences?: Audience[] }[]; locations?: Location[]; negatives?: string[]; groups?: GoogleGroup[]; ads?: MetaAd[]; startDate?: string; endDate?: string; ageMin?: number; ageMax?: number; audiences?: { id: string; name: string }[]; excludeAudiences?: { id: string; name: string }[] };
+type Spec = { dailyBudget?: number; lifetimeBudget?: number; adSets?: { name: string; locations: Location[]; audiences?: Audience[]; excludeAudiences?: Audience[]; dailyBudget?: number; lifetimeBudget?: number }[]; locations?: Location[]; negatives?: string[]; groups?: GoogleGroup[]; ads?: MetaAd[]; startDate?: string; endDate?: string; ageMin?: number; ageMax?: number; audiences?: { id: string; name: string }[]; excludeAudiences?: { id: string; name: string }[] };
 type Draft = {
   id: string; name: string; rationale: string | null; spec: Spec; status: "draft" | "created" | "rejected" | "error";
   external_ids: Record<string, unknown> | null; last_error: string | null; last_check: { ok: boolean; message: string; at: string } | null;
@@ -261,7 +262,7 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
                     <p className="text-white/70 text-sm"><span className="text-white/50">Ages:</span> {Math.max(21, d.spec.ageMin ?? 21)}–{d.spec.ageMax ?? "65+"}</p>
                     {metaAdSets(d.spec as unknown as MetaSpec).map(s => (
                       <div key={s.name} className="rounded-lg border border-white/10 px-3 py-2 text-sm text-white/75">
-                        <p className="text-white font-semibold">Ad set: {s.name}</p>
+                        <p className="text-white font-semibold">Ad set: {s.name}{(s.lifetimeBudget || s.dailyBudget) ? <span className="text-yellow-400 font-normal"> · {budgetLabel(s)}</span> : null}</p>
                         <p><span className="text-white/50">Where:</span> {s.locations?.map(l => `${l.label} (${l.radiusMiles} mi)`).join(" · ") || "—"}</p>
                         <p><span className="text-white/50">Who:</span> {s.audiences?.length ? s.audiences.map(a => a.name).join(", ") : "Everyone 21+ in that area"}</p>
                         {!!s.excludeAudiences?.length && <p><span className="text-white/50">Excluding:</span> {s.excludeAudiences.map(a => a.name).join(", ")}</p>}
@@ -286,13 +287,31 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
                       <div key={a.name} className="rounded-xl border border-white/10 bg-black/30 overflow-hidden">
                         <p className="px-3 pt-3 text-white/50 text-[11px] uppercase tracking-wider">{a.name}</p>
                         <p className="px-3 py-2 text-white/90 text-sm whitespace-pre-wrap">{a.primaryText}</p>
-                        {/* eslint-disable-next-line @next/next/no-img-element -- external ad creative preview */}
-                        <img src={a.imageUrl} alt="" className="w-full aspect-square object-cover bg-white/5" />
+                        {a.cards?.length ? (
+                          <div className="flex gap-2 overflow-x-auto px-3 pb-3 snap-x">
+                            {a.cards.map((c, i) => (
+                              <div key={i} className="w-48 flex-shrink-0 snap-start rounded-lg border border-white/10 overflow-hidden">
+                                {/* eslint-disable-next-line @next/next/no-img-element -- ad creative preview */}
+                                <img src={c.imageUrl} alt="" className="w-full aspect-square object-cover bg-white/5" />
+                                <div className="px-2 py-1.5 bg-white/[0.04]">
+                                  <p className="text-white text-xs font-semibold">{c.headline}</p>
+                                  {c.description && <p className="text-white/60 text-[11px]">{c.description}</p>}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <>
+                            {/* eslint-disable-next-line @next/next/no-img-element -- external ad creative preview */}
+                            <img src={a.imageUrl} alt="" className="w-full aspect-square object-cover bg-white/5" />
+                          </>
+                        )}
                         <div className="flex items-center justify-between gap-2 px-3 py-2 bg-white/[0.04]">
                           <div className="min-w-0">
                             <p className="text-white/40 text-[10px] uppercase truncate">{a.link.replace("https://", "")}</p>
-                            <p className="text-white text-sm font-semibold">{a.headline}</p>
-                            {a.description && <p className="text-white/60 text-xs">{a.description}</p>}
+                            {!a.cards?.length && <p className="text-white text-sm font-semibold">{a.headline}</p>}
+                            {!a.cards?.length && a.description && <p className="text-white/60 text-xs">{a.description}</p>}
+                            {!!a.cards?.length && <p className="text-white/60 text-xs">Carousel · {a.cards.length} cards, shown in this order</p>}
                           </div>
                           <span className="flex-shrink-0 rounded-md bg-white/10 px-2 py-1 text-[11px] text-white">{(a.cta || "BUY_TICKETS").replace(/_/g, " ").toLowerCase().replace(/^./, c => c.toUpperCase())}</span>
                         </div>

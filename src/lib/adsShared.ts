@@ -48,7 +48,18 @@ export type MetaAdSet = {
   locations: AdLocation[];
   audiences?: { id: string; name: string }[];
   excludeAudiences?: { id: string; name: string }[];
+  // Per-ad-set budget, in dollars (e.g. $200 for past fans, $100 for everyone
+  // nearby). Use these OR the campaign budget on the spec, never both; when
+  // used, every ad set needs one.
+  dailyBudget?: number;
+  lifetimeBudget?: number;
 };
+
+/** One card of a carousel ad. The link defaults to the ad's link. */
+export type MetaCard = { imageUrl: string; headline: string; description?: string; link?: string };
+
+/** True when the budget lives on the ad sets rather than the campaign. */
+export const metaAdSetBudgets = (spec: MetaSpec) => metaAdSets(spec).some((s) => s.dailyBudget !== undefined || s.lifetimeBudget !== undefined);
 
 /** The ad sets a Meta draft creates (the single-ad-set shape is one of them). */
 export function metaAdSets(spec: MetaSpec): MetaAdSet[] {
@@ -57,15 +68,22 @@ export function metaAdSets(spec: MetaSpec): MetaAdSet[] {
 }
 
 /** "$150 total" / "$15/day" for a Meta or Google draft. */
-export function budgetLabel(spec: { dailyBudget?: number; lifetimeBudget?: number }): string {
+export function budgetLabel(spec: { dailyBudget?: number; lifetimeBudget?: number; adSets?: MetaAdSet[] }): string {
   const m = (n: number) => `$${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+  const sets = spec?.adSets ?? [];
+  if (sets.some((s) => s.lifetimeBudget || s.dailyBudget)) {
+    const total = sets.reduce((n, s) => n + (s.lifetimeBudget ?? 0), 0);
+    const daily = sets.reduce((n, s) => n + (s.dailyBudget ?? 0), 0);
+    return [total && `${m(total)} total`, daily && `${m(daily)}/day`].filter(Boolean).join(" + ") + " (split by ad set)";
+  }
   return spec?.lifetimeBudget ? `${m(spec.lifetimeBudget)} total` : spec?.dailyBudget ? `${m(spec.dailyBudget)}/day` : "no budget";
 }
 
 export type MetaSpec = {
   city?: MetaCity; // which city's Page / Instagram the ads post as
   // Set exactly one, in dollars, on the campaign (Advantage campaign budget —
-  // Meta splits it between the ad sets). A total budget needs an endDate.
+  // Meta splits it between the ad sets), or instead give each ad set its own
+  // budget (see MetaAdSet). A total budget needs an endDate.
   dailyBudget?: number;
   lifetimeBudget?: number;
   startDate?: string; // YYYY-MM-DD; omitted = starts when turned on
@@ -85,7 +103,10 @@ export type MetaSpec = {
     primaryText: string;
     headline: string;
     description?: string;
-    imageUrl: string;
+    imageUrl?: string; // single-image ad; leave out when `cards` is set
+    // Carousel ad: 2–10 cards shown in this order (Meta's auto-reordering is
+    // turned off, so the first card — the event creative — stays first).
+    cards?: MetaCard[];
     link: string;
     cta?: MetaCta;
   }[];
@@ -150,13 +171,19 @@ export function googleProblems(spec: GoogleSearchSpec): string[] {
 /** Meta's limits for a link ad plus the alcohol rules this business has to follow. Empty = ready. */
 export function metaProblems(spec: MetaSpec): string[] {
   const p: string[] = [];
-  if (spec?.dailyBudget !== undefined && spec?.lifetimeBudget !== undefined) p.push("Set a daily budget or a total budget, not both.");
-  else if (spec?.lifetimeBudget !== undefined) {
-    if (!(typeof spec.lifetimeBudget === "number" && spec.lifetimeBudget >= 10)) p.push("Total budget must be at least $10.");
-    else if (spec.lifetimeBudget > 5000) p.push(`Total budget $${spec.lifetimeBudget} is over the $5,000 safety limit — raise it in code on purpose.`);
-    if (!spec.endDate) p.push("A total budget needs an end date.");
-  } else p.push(...budgetProblems(spec?.dailyBudget as number));
   const sets = metaAdSets(spec);
+  const budget = (b: { dailyBudget?: number; lifetimeBudget?: number }, who: string) => {
+    if (b.dailyBudget !== undefined && b.lifetimeBudget !== undefined) p.push(`${who}: set a daily budget or a total budget, not both.`);
+    else if (b.lifetimeBudget !== undefined) {
+      if (!(typeof b.lifetimeBudget === "number" && b.lifetimeBudget >= 10)) p.push(`${who}: total budget must be at least $10.`);
+      else if (b.lifetimeBudget > 5000) p.push(`${who}: total budget $${b.lifetimeBudget} is over the $5,000 safety limit — raise it in code on purpose.`);
+      if (!spec.endDate) p.push(`${who}: a total budget needs an end date.`);
+    } else p.push(...budgetProblems(b.dailyBudget as number).map((x) => `${who}: ${x}`));
+  };
+  if (metaAdSetBudgets(spec)) {
+    if (spec.dailyBudget !== undefined || spec.lifetimeBudget !== undefined) p.push("Budget is set on both the campaign and the ad sets — use one.");
+    for (const s of sets) budget(s, `Ad set "${s.name}"`);
+  } else budget(spec ?? {}, "Campaign");
   if (sets.length > 5) p.push("At most 5 ad sets per draft.");
   for (const s of sets) {
     p.push(...locationProblems(s.locations).map((x) => (sets.length > 1 ? `Ad set "${s.name}": ${x}` : x)));
@@ -177,7 +204,18 @@ export function metaProblems(spec: MetaSpec): string[] {
     else if (a.primaryText.length > 2200) p.push(`${n}: primary text is over 2,200 characters.`);
     if (!a.headline?.trim()) p.push(`${n}: no headline.`);
     else if (a.headline.length > 255) p.push(`${n}: headline is over 255 characters.`);
-    if (!/^https:\/\//.test(a.imageUrl || "")) p.push(`${n}: image must be an https:// URL.`);
+    if (a.cards !== undefined) {
+      if (a.imageUrl) p.push(`${n}: a carousel uses its cards' images — remove imageUrl.`);
+      if (!Array.isArray(a.cards) || a.cards.length < 2 || a.cards.length > 10) p.push(`${n}: a carousel needs 2–10 cards.`);
+      for (const [i, c] of (a.cards ?? []).entries()) {
+        const cn = `${n} card ${i + 1}`;
+        if (!/^https:\/\//.test(c?.imageUrl || "")) p.push(`${cn}: image must be an https:// URL.`);
+        if (!c?.headline?.trim()) p.push(`${cn}: no headline.`);
+        else if (c.headline.length > 45) p.push(`${cn}: headline over 45 characters (${c.headline.length}) gets cut off.`);
+        if (c?.description && c.description.length > 30) p.push(`${cn}: description over 30 characters (${c.description.length}).`);
+        if (c?.link && !SITE.test(c.link)) p.push(`${cn}: the link must be on https://www.tequilafestusa.com.`);
+      }
+    } else if (!/^https:\/\//.test(a.imageUrl || "")) p.push(`${n}: image must be an https:// URL.`);
     if (!SITE.test(a.link || "")) p.push(`${n}: the link must be on https://www.tequilafestusa.com.`);
   }
   return p;

@@ -12,7 +12,7 @@
 // Alcohol: every ad set targets 21+ (Meta's alcohol policy requires age
 // targeting at or above the local legal age), and optimises for the pixel's
 // Purchase event — the same `purchase` the site already sends through GTM.
-import { META_CITY_IDENTITY, isTequilaFestCampaign, metaAdSets, type CampaignRow, type MetaAdSet, type MetaSpec } from "@/lib/adsShared";
+import { META_CITY_IDENTITY, isTequilaFestCampaign, metaAdSetBudgets, metaAdSets, type CampaignRow, type MetaAdSet, type MetaSpec } from "@/lib/adsShared";
 
 const env = () => ({
   token: process.env.META_ADS_ACCESS_TOKEN || "",
@@ -100,12 +100,29 @@ const campaignParams = (name: string, spec: MetaSpec) => ({
   status: "PAUSED",
   special_ad_categories: [],
   buying_type: "AUCTION",
-  // cents; Advantage campaign budget (Meta splits it across the ad sets)
-  ...(spec.lifetimeBudget
-    ? { lifetime_budget: String(Math.round(spec.lifetimeBudget * 100)) }
-    : { daily_budget: String(Math.round((spec.dailyBudget ?? 0) * 100)) }),
-  bid_strategy: "LOWEST_COST_WITHOUT_CAP",
+  ...(metaAdSetBudgets(spec)
+    ? // Budgets live on the ad sets; Meta requires saying whether they may share.
+      { is_adset_budget_sharing_enabled: false }
+    : {
+        // cents; Advantage campaign budget (Meta splits it across the ad sets)
+        ...(spec.lifetimeBudget
+          ? { lifetime_budget: String(Math.round(spec.lifetimeBudget * 100)) }
+          : { daily_budget: String(Math.round((spec.dailyBudget ?? 0) * 100)) }),
+        bid_strategy: "LOWEST_COST_WITHOUT_CAP",
+      }),
 });
+
+const cents = (n: number) => String(Math.round(n * 100));
+const adSetBudget = (set: MetaAdSet) =>
+  set.lifetimeBudget !== undefined
+    ? { lifetime_budget: cents(set.lifetimeBudget), bid_strategy: "LOWEST_COST_WITHOUT_CAP" }
+    : set.dailyBudget !== undefined
+      ? { daily_budget: cents(set.dailyBudget), bid_strategy: "LOWEST_COST_WITHOUT_CAP" }
+      : {};
+
+/** Every image a draft uses (single-image ads and carousel cards). */
+const adImages = (spec: MetaSpec) =>
+  spec.ads.flatMap((ad) => (ad.cards?.length ? ad.cards.map((c, i) => ({ label: `${ad.name} card ${i + 1}`, url: c.imageUrl })) : [{ label: ad.name, url: ad.imageUrl ?? "" }]));
 
 const targeting = (spec: MetaSpec, set: MetaAdSet) => ({
   geo_locations: {
@@ -134,10 +151,10 @@ export async function metaCheck(name: string, spec: MetaSpec): Promise<string> {
   identity(spec);
   name = campaignName(name);
   await graph(`act_${env().account}/campaigns`, { method: "POST", params: { ...campaignParams(name, spec), execution_options: ["validate_only"] } });
-  for (const ad of spec.ads) {
-    const res = await fetch(ad.imageUrl, { method: "GET", signal: AbortSignal.timeout(20_000) });
+  for (const img of adImages(spec)) {
+    const res = await fetch(img.url, { method: "GET", signal: AbortSignal.timeout(20_000) });
     const type = res.headers.get("content-type") || "";
-    if (!res.ok || !type.startsWith("image/")) throw new Error(`The image for "${ad.name}" didn't load as an image (${res.status} ${type || "no type"}).`);
+    if (!res.ok || !type.startsWith("image/")) throw new Error(`The image for "${img.label}" didn't load as an image (${res.status} ${type || "no type"}).`);
   }
   return "Meta accepted the campaign settings and every image loads. Ad text is reviewed by Meta when the ads are created.";
 }
@@ -166,8 +183,38 @@ export async function metaCreate(name: string, spec: MetaSpec) {
   try {
     // Creatives are made once and shared by every ad set's copy of each ad.
     const creativeIds: string[] = [];
+    const hashes = new Map<string, string>(); // the same image is uploaded once
+    const hashFor = async (url: string) => {
+      if (!hashes.has(url)) hashes.set(url, await uploadImage(url));
+      return hashes.get(url)!;
+    };
     for (const ad of spec.ads) {
-      const imageHash = await uploadImage(ad.imageUrl);
+      const cta = ad.cta || "BUY_TICKETS";
+      const linkData = ad.cards?.length
+        ? {
+            link: ad.link,
+            message: ad.primaryText,
+            child_attachments: await Promise.all(ad.cards.map(async (c) => ({
+              link: c.link || ad.link,
+              image_hash: await hashFor(c.imageUrl),
+              name: c.headline,
+              ...(c.description ? { description: c.description } : {}),
+              call_to_action: { type: cta, value: { link: c.link || ad.link } },
+            }))),
+            // Keep the cards in the order given (event creative first) and
+            // don't add Meta's extra "see more" end card.
+            multi_share_optimized: false,
+            multi_share_end_card: false,
+            call_to_action: { type: cta, value: { link: ad.link } },
+          }
+        : {
+            link: ad.link,
+            message: ad.primaryText,
+            name: ad.headline,
+            ...(ad.description ? { description: ad.description } : {}),
+            image_hash: await hashFor(ad.imageUrl ?? ""),
+            call_to_action: { type: cta, value: { link: ad.link } },
+          };
       const creative = await graph(`act_${e.account}/adcreatives`, {
         method: "POST",
         params: {
@@ -175,14 +222,7 @@ export async function metaCreate(name: string, spec: MetaSpec) {
           object_story_spec: {
             page_id: who.pageId,
             ...(who.instagramUserId ? { instagram_user_id: who.instagramUserId } : {}),
-            link_data: {
-              link: ad.link,
-              message: ad.primaryText,
-              name: ad.headline,
-              ...(ad.description ? { description: ad.description } : {}),
-              image_hash: imageHash,
-              call_to_action: { type: ad.cta || "BUY_TICKETS", value: { link: ad.link } },
-            },
+            link_data: linkData,
           },
         },
       });
@@ -201,6 +241,7 @@ export async function metaCreate(name: string, spec: MetaSpec) {
           optimization_goal: "OFFSITE_CONVERSIONS",
           promoted_object: { pixel_id: e.pixelId, custom_event_type: "PURCHASE" },
           targeting: targeting(spec, set),
+          ...adSetBudget(set),
           ...(spec.startDate ? { start_time: `${spec.startDate}T00:00:00-0500` } : {}),
           ...(spec.endDate ? { end_time: `${spec.endDate}T23:59:00-0500` } : {}),
         },
