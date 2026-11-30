@@ -4,7 +4,7 @@
 // access to the ad account and the Facebook Page, generate a token with
 // ads_management + ads_read (+ pages_read_engagement, business_management),
 // and set META_ADS_ACCESS_TOKEN, META_AD_ACCOUNT_ID (act_… or the number) and
-// META_PAGE_ID in Vercel, then redeploy. META_PIXEL_ID defaults to the pixel
+// META_PAGE_ID (fallback when a draft has no city) in Vercel, then redeploy. META_PIXEL_ID defaults to the pixel
 // GTM already fires (1559821735737152). Optional: META_INSTAGRAM_USER_ID to
 // show the ads from the Instagram account, META_GRAPH_VERSION to move API
 // versions.
@@ -12,7 +12,7 @@
 // Alcohol: every ad set targets 21+ (Meta's alcohol policy requires age
 // targeting at or above the local legal age), and optimises for the pixel's
 // Purchase event — the same `purchase` the site already sends through GTM.
-import type { CampaignRow, MetaSpec } from "@/lib/adsShared";
+import { META_CITY_IDENTITY, isTequilaFestCampaign, type CampaignRow, type MetaSpec } from "@/lib/adsShared";
 
 const env = () => ({
   token: process.env.META_ADS_ACCESS_TOKEN || "",
@@ -25,7 +25,7 @@ const env = () => ({
 
 export function metaMissingEnv(): string[] {
   const e = env();
-  return [!e.token && "META_ADS_ACCESS_TOKEN", !e.account && "META_AD_ACCOUNT_ID", !e.pageId && "META_PAGE_ID"].filter(Boolean) as string[];
+  return [!e.token && "META_ADS_ACCESS_TOKEN", !e.account && "META_AD_ACCOUNT_ID"].filter(Boolean) as string[];
 }
 
 export const metaAccountLabel = () => (env().account ? `act_${env().account}` : "");
@@ -35,7 +35,8 @@ type Json = Record<string, unknown>;
 async function graph(path: string, opts: { method?: "GET" | "POST" | "DELETE"; params?: Json } = {}): Promise<Json> {
   const e = env();
   const method = opts.method ?? "GET";
-  const params = new URLSearchParams({ access_token: e.token });
+  // Token in a header, not the query string, so it never lands in URL logs.
+  const params = new URLSearchParams();
   for (const [k, v] of Object.entries(opts.params ?? {})) {
     if (v === undefined) continue;
     params.set(k, typeof v === "string" ? v : JSON.stringify(v));
@@ -43,7 +44,8 @@ async function graph(path: string, opts: { method?: "GET" | "POST" | "DELETE"; p
   const url = `https://graph.facebook.com/${e.version}/${path}`;
   const res = await fetch(method === "GET" ? `${url}?${params}` : url, {
     method,
-    ...(method === "GET" ? {} : { body: params, headers: { "content-type": "application/x-www-form-urlencoded" } }),
+    headers: { authorization: `Bearer ${e.token}`, ...(method === "GET" ? {} : { "content-type": "application/x-www-form-urlencoded" }) },
+    ...(method === "GET" ? {} : { body: params }),
     signal: AbortSignal.timeout(60_000),
   });
   const body = (await res.json().catch(() => ({}))) as Json & { error?: { message?: string; error_user_title?: string; error_user_msg?: string } };
@@ -73,7 +75,7 @@ export async function metaCampaigns(): Promise<CampaignRow[]> {
       limit: "200",
     },
   });
-  const rows = (body.data ?? []) as Json[];
+  const rows = ((body.data ?? []) as Json[]).filter((c) => isTequilaFestCampaign(String(c.name ?? "")));
   return rows.map((c) => {
     const ins = (((c.insights as Json)?.data as Json[]) ?? [])[0] ?? {};
     return {
@@ -114,7 +116,19 @@ const targeting = (spec: MetaSpec) => ({
 });
 
 /** Meta checks the campaign without creating it; every image must also load. */
+/** The Page/Instagram the ads post as: the draft's city, else META_PAGE_ID. */
+function identity(spec: MetaSpec) {
+  const e = env();
+  const who = spec.city ? META_CITY_IDENTITY[spec.city] : { pageId: e.pageId, instagramUserId: e.instagramUserId };
+  if (!who?.pageId) throw new Error("No Facebook Page for this draft — set its city (cincinnati, cleveland, columbus or phoenix).");
+  return who;
+}
+// Campaign names must say Tequila Fest so the admin can tell ours apart in the shared ad account.
+const campaignName = (name: string) => (isTequilaFestCampaign(name) ? name : `Tequila Fest — ${name}`);
+
 export async function metaCheck(name: string, spec: MetaSpec): Promise<string> {
+  identity(spec);
+  name = campaignName(name);
   await graph(`act_${env().account}/campaigns`, { method: "POST", params: { ...campaignParams(name, spec), execution_options: ["validate_only"] } });
   for (const ad of spec.ads) {
     const res = await fetch(ad.imageUrl, { method: "GET", signal: AbortSignal.timeout(20_000) });
@@ -141,6 +155,8 @@ async function uploadImage(url: string): Promise<string> {
  */
 export async function metaCreate(name: string, spec: MetaSpec) {
   const e = env();
+  const who = identity(spec);
+  name = campaignName(name);
   const campaign = await graph(`act_${e.account}/campaigns`, { method: "POST", params: campaignParams(name, spec) });
   const campaignId = String(campaign.id);
   try {
@@ -168,8 +184,8 @@ export async function metaCreate(name: string, spec: MetaSpec) {
         params: {
           name: `${name} — ${ad.name}`,
           object_story_spec: {
-            page_id: e.pageId,
-            ...(e.instagramUserId ? { instagram_user_id: e.instagramUserId } : {}),
+            page_id: who.pageId,
+            ...(who.instagramUserId ? { instagram_user_id: who.instagramUserId } : {}),
             link_data: {
               link: ad.link,
               message: ad.primaryText,
@@ -202,6 +218,10 @@ export async function metaCreate(name: string, spec: MetaSpec) {
  */
 export async function setMetaCampaignStatus(campaignId: string, status: "ACTIVE" | "PAUSED") {
   const id = campaignId.replace(/\D/g, "");
+  const camp = await graph(id, { params: { fields: "name,account_id" } });
+  if (String(camp.account_id ?? "") !== env().account || !isTequilaFestCampaign(String(camp.name ?? ""))) {
+    throw new Error("That campaign isn't a Tequila Fest campaign in this ad account — change it in Ads Manager.");
+  }
   if (status === "ACTIVE") {
     for (const edge of ["adsets", "ads"]) {
       const children = ((await graph(`${id}/${edge}`, { params: { fields: "id,status", limit: "200" } })).data ?? []) as Json[];

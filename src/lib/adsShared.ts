@@ -29,7 +29,23 @@ export type GoogleSearchSpec = {
 
 export type MetaCta = "BUY_TICKETS" | "LEARN_MORE" | "SHOP_NOW" | "SIGN_UP" | "GET_OFFER";
 
+// Each city has its own Facebook Page + Instagram account; ads post as that
+// city (tickets are still bought on tequilafestusa.com). IDs read from the
+// Graph API with the Agave Assistant token, Nov 30 2026.
+export const META_CITY_IDENTITY = {
+  cincinnati: { label: "Tequila Fest Cincinnati", pageId: "289936744779773", instagramUserId: "17841416520985966" },
+  cleveland: { label: "Tequila Fest Cleveland", pageId: "1707054362854354", instagramUserId: "17841414381791435" },
+  columbus: { label: "Tequila Fest Columbus", pageId: "1890493487887359", instagramUserId: "17841454449160953" },
+  phoenix: { label: "Tequila Fest Phoenix", pageId: "1318823034904316", instagramUserId: "17841426601690911" },
+} as const;
+export type MetaCity = keyof typeof META_CITY_IDENTITY;
+
+/** The ad account is shared with the owner's other businesses: the admin only
+ *  ever lists or switches campaigns whose name says Tequila Fest. */
+export const isTequilaFestCampaign = (name: string) => /teq(uila)?\s*fest/i.test(name);
+
 export type MetaSpec = {
+  city?: MetaCity; // which city's Page / Instagram the ads post as
   dailyBudget: number; // dollars, set on the campaign (Advantage campaign budget)
   startDate?: string; // YYYY-MM-DD; omitted = starts when turned on
   endDate?: string;
@@ -112,6 +128,7 @@ export function metaProblems(spec: MetaSpec): string[] {
   const p = [...budgetProblems(spec?.dailyBudget), ...locationProblems(spec?.locations)];
   if (spec?.ageMin !== undefined && spec.ageMin < 21) p.push("Minimum age is below 21 — alcohol ads must target 21+.");
   if (spec?.ageMax !== undefined && (spec.ageMax < 21 || spec.ageMax > 65)) p.push("Maximum age must be 21–65.");
+  if (spec?.city !== undefined && !(spec.city in META_CITY_IDENTITY)) p.push(`Unknown city "${spec.city}".`);
   for (const a of [...(spec?.audiences ?? []), ...(spec?.excludeAudiences ?? [])]) {
     if (!a || !/^\d{6,25}$/.test(String(a.id))) p.push(`Audience "${a?.name ?? "?"}" needs a numeric Meta audience id.`);
   }
