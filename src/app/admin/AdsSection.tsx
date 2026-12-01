@@ -13,7 +13,7 @@ type Platform = "google" | "meta";
 type Location = { label: string; lat: number; lng: number; radiusMiles: number };
 type GoogleGroup = { name: string; url: string; path?: [string, string]; keywords: [string, string][]; headlines: string[]; descriptions: string[] };
 type MetaCardUi = { imageUrl: string; headline: string; description?: string; link?: string };
-type MetaAd = { name: string; primaryText: string; headline: string; description?: string; imageUrl?: string; cards?: MetaCardUi[]; videoId?: string; thumbnailUrl?: string; link: string; cta?: string };
+type MetaAd = { name: string; primaryText: string; headline: string; description?: string; imageUrl?: string; cards?: MetaCardUi[]; videoId?: string; thumbnailUrl?: string; link: string; cta?: string; adSets?: string[] };
 type Audience = { id: string; name: string };
 type Spec = { goal?: MetaGoal; eventId?: string; dailyBudget?: number; lifetimeBudget?: number; adSets?: { name: string; locations: Location[]; audiences?: Audience[]; excludeAudiences?: Audience[]; dailyBudget?: number; lifetimeBudget?: number }[]; locations?: Location[]; negatives?: string[]; groups?: GoogleGroup[]; ads?: MetaAd[]; startDate?: string; endDate?: string; ageMin?: number; ageMax?: number; audiences?: { id: string; name: string }[]; excludeAudiences?: { id: string; name: string }[] };
 type Draft = {
@@ -305,7 +305,7 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     {d.spec.ads?.map(a => (
                       <div key={a.name} className={`rounded-xl border border-white/10 bg-black/30 overflow-hidden ${a.cards?.length ? "sm:col-span-2 lg:col-span-3" : ""}`}>
-                        <p className="px-3 pt-3 text-white/50 text-[11px] uppercase tracking-wider">{a.name}</p>
+                        <p className="px-3 pt-3 text-white/50 text-[11px] uppercase tracking-wider">{a.name}{a.adSets?.length ? ` · only in: ${a.adSets.join(", ")}` : ""}</p>
                         <p className="px-3 py-2 text-white/90 text-sm whitespace-pre-wrap">{a.primaryText}</p>
                         {a.cards?.length ? (
                           <div className="flex gap-2 overflow-x-auto px-3 pb-3 snap-x">

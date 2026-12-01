@@ -128,8 +128,14 @@ export type MetaSpec = {
     cards?: MetaCard[];
     link: string; // ignored for event_responses (the ad opens the Facebook event)
     cta?: MetaCta;
+    // Only these ad sets (by name) get this ad, e.g. the VIP video in the VIP
+    // ad set of a ticket campaign. Leave out to put the ad in every ad set.
+    adSets?: string[];
   }[];
 };
+
+/** Does this ad go into this ad set? (No `adSets` list = every ad set.) */
+export const adInAdSet = (ad: { adSets?: string[] }, setName: string) => !ad.adSets?.length || ad.adSets.includes(setName);
 
 export type AdDraft = {
   id: string;
@@ -223,6 +229,9 @@ export function metaProblems(spec: MetaSpec): string[] {
   } else if (spec?.eventId !== undefined) p.push("eventId only applies to goal \"event_responses\".");
   if (!Array.isArray(spec?.ads) || !spec.ads.length) return [...p, "No ads."];
   if (spec.ads.length > 10) p.push("At most 10 ads per draft.");
+  const setNames = sets.map((s) => s.name);
+  for (const a of spec.ads) for (const n of a.adSets ?? []) if (!setNames.includes(n)) p.push(`Ad "${a.name}" names ad set "${n}", which isn't in this draft.`);
+  for (const n of setNames) if (!spec.ads.some((a) => adInAdSet(a, n))) p.push(`Ad set "${n}" has no ads.`);
   for (const a of spec.ads) {
     const n = `Ad "${a.name}"`;
     if (a.videoId !== undefined) {

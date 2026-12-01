@@ -12,7 +12,7 @@
 // Alcohol: every ad set targets 21+ (Meta's alcohol policy requires age
 // targeting at or above the local legal age), and optimises for the pixel's
 // Purchase event — the same `purchase` the site already sends through GTM.
-import { META_CITY_IDENTITY, facebookEventUrl, isTequilaFestCampaign, metaAdSetBudgets, metaAdSets, metaGoal, type CampaignRow, type MetaAdSet, type MetaSpec } from "@/lib/adsShared";
+import { META_CITY_IDENTITY, adInAdSet, facebookEventUrl, isTequilaFestCampaign, metaAdSetBudgets, metaAdSets, metaGoal, type CampaignRow, type MetaAdSet, type MetaSpec } from "@/lib/adsShared";
 
 const env = () => ({
   token: process.env.META_ADS_ACCESS_TOKEN || "",
@@ -340,6 +340,7 @@ export async function metaCreate(name: string, spec: MetaSpec) {
       });
       adSetIds.push(String(adSet.id));
       for (const [i, ad] of spec.ads.entries()) {
+        if (!adInAdSet(ad, set.name)) continue;
         const created = await graph(`act_${e.account}/ads`, {
           method: "POST",
           params: { name: `${set.name} — ${ad.name}`, adset_id: String(adSet.id), creative: { creative_id: creativeIds[i] }, status: "PAUSED" },

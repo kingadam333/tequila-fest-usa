@@ -25,12 +25,12 @@ export default function CustomerListsPanel({ adminToken, platform }: { adminToke
 
   useEffect(() => {
     let cancelled = false;
-    fetchLists().then(d => { if (!cancelled) { setRows(d.sources); setErrors(d.errors); } }).catch(e => { if (!cancelled) setErrors([e.message]); });
+    fetchLists().then(d => { if (!cancelled) { setRows(d.sources.filter(r => !r.source.startsWith("brevo:"))); setErrors(d.errors); } }).catch(e => { if (!cancelled) setErrors([e.message]); });
     return () => { cancelled = true; };
   }, [fetchLists]);
 
   const reload = async () => {
-    try { const d = await fetchLists(); setRows(d.sources); setErrors(d.errors); } catch (e) { setErrors([e instanceof Error ? e.message : "Failed to load"]); }
+    try { const d = await fetchLists(); setRows(d.sources.filter(r => !r.source.startsWith("brevo:"))); setErrors(d.errors); } catch (e) { setErrors([e instanceof Error ? e.message : "Failed to load"]); }
   };
 
   const upload = async (source: string) => {
@@ -48,7 +48,7 @@ export default function CustomerListsPanel({ adminToken, platform }: { adminToke
       <div className="flex items-center justify-between gap-2">
         <div>
           <h3 className="font-display text-xl text-white tracking-wider">CUSTOMER LISTS</h3>
-          <p className="text-white/50 text-xs">Our buyers and Brevo lists, uploaded to {platform === "meta" ? "Meta as Custom Audiences" : "Google as Customer Match lists"}. Emails and phones are hashed before they leave our server. Uploading again adds anyone new.</p>
+          <p className="text-white/50 text-xs">Our ticket buyers and VIP buyers (from our own orders), uploaded to {platform === "meta" ? "Meta as Custom Audiences" : "Google as Customer Match lists"}. Emails and phones are hashed before they leave our server. Uploading again adds anyone new. The Brevo city lists are under Email (Brevo).</p>
         </div>
         <button onClick={reload} className="text-white/60 hover:text-white cursor-pointer" aria-label="Refresh"><RefreshCw size={15} /></button>
       </div>
