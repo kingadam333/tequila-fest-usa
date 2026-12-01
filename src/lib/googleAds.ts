@@ -13,7 +13,18 @@ import { type CampaignRow, type GoogleSearchSpec } from "@/lib/adsShared";
 import { seal, unseal } from "@/lib/adsSeal";
 
 const ADS_API = "https://googleads.googleapis.com/v26";
-const SCOPE = "https://www.googleapis.com/auth/adwords";
+// One Google sign-in covers everything Claude works on for the owner: Ads,
+// Tag Manager (edit, version, publish) and Analytics. Adding a scope means
+// pressing Connect again so Google asks for the new permission.
+const SCOPE = [
+  "https://www.googleapis.com/auth/adwords",
+  "https://www.googleapis.com/auth/tagmanager.edit.containers",
+  "https://www.googleapis.com/auth/tagmanager.edit.containerversions",
+  "https://www.googleapis.com/auth/tagmanager.publish",
+  "https://www.googleapis.com/auth/tagmanager.readonly",
+  "https://www.googleapis.com/auth/analytics.edit",
+  "https://www.googleapis.com/auth/analytics.readonly",
+].join(" ");
 
 const env = () => ({
   clientId: process.env.GOOGLE_ADS_CLIENT_ID || "",
@@ -82,7 +93,7 @@ export async function connectGoogle(db: SupabaseClient, code: string) {
   const tokens = await tokenCall({ grant_type: "authorization_code", client_id: e.clientId, client_secret: e.clientSecret, redirect_uri: googleRedirectUri(), code });
   if (!tokens.refresh_token) throw new Error("Google didn't return a lasting permission. Remove this app's access in your Google account settings, then connect again.");
   const { error } = await db.from("ad_connections").upsert({
-    platform: "google", sealed: seal(e.clientSecret, { refreshToken: tokens.refresh_token }),
+    platform: "google", sealed: seal(e.clientSecret, { refreshToken: tokens.refresh_token, scope: tokens.scope || "" }),
     account_label: e.customerId, connected_at: new Date().toISOString(),
   });
   if (error) throw new Error(`Couldn't save the connection: ${error.message}`);
@@ -102,11 +113,27 @@ function adsError(body: unknown, status: number) {
   return (unique.length ? unique.slice(0, 6).join(" ") : String(first?.error?.message ?? `Google Ads answered ${status}.`)).slice(0, 900);
 }
 
-async function adsCall(db: SupabaseClient, method: string, payload: unknown) {
+/** A fresh (1-hour) access token from the stored refresh token. */
+export async function googleAccessToken(db: SupabaseClient): Promise<string> {
   const e = env();
   const conn = await googleConnected(db);
-  if (!conn) throw new Error("Google Ads isn't connected.");
+  if (!conn) throw new Error("Google isn't connected — Admin → Google Ads → Connect.");
   const { access_token } = await tokenCall({ grant_type: "refresh_token", client_id: e.clientId, client_secret: e.clientSecret, refresh_token: conn.refreshToken });
+  return access_token;
+}
+
+/** Headers the Google Ads API wants on top of the bearer token. */
+export function googleAdsHeaders(): Record<string, string> {
+  const e = env();
+  return {
+    ...(e.developerToken ? { "developer-token": e.developerToken } : {}),
+    ...(e.loginCustomerId ? { "login-customer-id": e.loginCustomerId } : {}),
+  };
+}
+
+async function adsCall(db: SupabaseClient, method: string, payload: unknown) {
+  const e = env();
+  const access_token = await googleAccessToken(db);
   const res = await fetch(`${ADS_API}/customers/${e.customerId}/${method}`, {
     method: "POST",
     headers: {
