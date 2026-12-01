@@ -71,17 +71,22 @@ const pick = (list: unknown) => {
 export async function metaCampaigns(): Promise<CampaignRow[]> {
   const body = await graph(`act_${env().account}/campaigns`, {
     params: {
-      fields: "id,name,status,effective_status,objective,daily_budget,lifetime_budget,insights.date_preset(last_30d){spend,impressions,clicks,actions,action_values}",
+      fields: "id,name,status,effective_status,objective,daily_budget,lifetime_budget,adsets.limit(50){end_time},insights.date_preset(last_30d){spend,impressions,clicks,actions,action_values}",
       limit: "200",
     },
   });
   const rows = ((body.data ?? []) as Json[]).filter((c) => isTequilaFestCampaign(String(c.name ?? "")));
   return rows.map((c) => {
     const ins = (((c.insights as Json)?.data as Json[]) ?? [])[0] ?? {};
+    // Meta leaves a campaign "ACTIVE" after every ad set's end date has passed
+    // (Ads Manager shows "Completed" in its Delivery column instead). Without
+    // this, finished 2026 campaigns read as Active with $0 spend.
+    const ends = (((c.adsets as Json)?.data as Json[]) ?? []).map((s) => (s.end_time ? Date.parse(String(s.end_time)) : NaN));
+    const ended = ends.length > 0 && ends.every((t) => Number.isFinite(t) && t < Date.now());
     return {
       id: String(c.id),
       name: String(c.name ?? ""),
-      status: String(c.effective_status ?? c.status ?? ""),
+      status: ended ? "ENDED" : String(c.effective_status ?? c.status ?? ""),
       type: String(c.objective ?? ""),
       dailyBudget: c.daily_budget ? num(c.daily_budget) / 100 : null,
       lifetimeBudget: c.lifetime_budget ? num(c.lifetime_budget) / 100 : null,
