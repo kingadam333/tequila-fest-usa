@@ -203,6 +203,15 @@ export function metaProblems(spec: MetaSpec): string[] {
       if (!(typeof b.lifetimeBudget === "number" && b.lifetimeBudget >= 10)) p.push(`${who}: total budget must be at least $10.`);
       else if (b.lifetimeBudget > 5000) p.push(`${who}: total budget $${b.lifetimeBudget} is over the $5,000 safety limit — raise it in code on purpose.`);
       if (!spec.endDate) p.push(`${who}: a total budget needs an end date.`);
+      else if (typeof b.lifetimeBudget === "number") {
+        // Meta refuses a total budget under about $1 a day per ad set
+        // ("Budget Is Too Low") — hit Dec 1 2026 by a $50 ad set over 61 days.
+        const start = spec.startDate ? Date.parse(spec.startDate + "T12:00:00Z") : Date.now();
+        const days = Math.ceil((Date.parse(spec.endDate + "T12:00:00Z") - start) / 86400000) + 1;
+        if (days > 0 && b.lifetimeBudget < days * 1.05) {
+          p.push(`${who}: $${b.lifetimeBudget} over ${days} days is under Meta's minimum of about $1 a day — make it at least $${Math.ceil(days * 1.05)} or shorten the dates.`);
+        }
+      }
     } else p.push(...budgetProblems(b.dailyBudget as number).map((x) => `${who}: ${x}`));
   };
   if (metaAdSetBudgets(spec)) {
