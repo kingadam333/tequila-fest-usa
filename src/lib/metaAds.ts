@@ -100,7 +100,12 @@ export async function metaCampaigns(): Promise<CampaignRow[]> {
       conversions: pick(ins.actions),
       conversionValue: pick(ins.action_values),
     };
-  }).sort((a, b) => b.spend - a.spend || a.name.localeCompare(b.name));
+  })
+    // "Last 30 days" means campaigns that ran in that window or are still to
+    // run: drop ones whose ad sets all ended before it and that spent nothing
+    // in it (the 2026 Cleveland/Columbus campaigns that ended in Jul/Aug).
+    .filter((r) => r.status !== "ENDED" || r.spend > 0 || r.impressions > 0)
+    .sort((a, b) => b.spend - a.spend || a.name.localeCompare(b.name));
 }
 
 const campaignParams = (name: string, spec: MetaSpec) => ({
