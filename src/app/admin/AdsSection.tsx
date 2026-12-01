@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, ExternalLink, Pause, Play, RefreshCw } from "lucide-react";
-import { budgetLabel, metaAdSets, type MetaSpec } from "@/lib/adsShared";
+import CustomerListsPanel from "./CustomerListsPanel";
+import { META_GOAL_LABEL, budgetLabel, facebookEventUrl, metaAdSets, type MetaGoal, type MetaSpec } from "@/lib/adsShared";
 
 // Admin → Google Ads / Meta Ads. Claude proposes ads as drafts (ad_drafts);
 // nothing reaches the ad account until a button here is pressed, what gets
@@ -12,9 +13,9 @@ type Platform = "google" | "meta";
 type Location = { label: string; lat: number; lng: number; radiusMiles: number };
 type GoogleGroup = { name: string; url: string; path?: [string, string]; keywords: [string, string][]; headlines: string[]; descriptions: string[] };
 type MetaCardUi = { imageUrl: string; headline: string; description?: string; link?: string };
-type MetaAd = { name: string; primaryText: string; headline: string; description?: string; imageUrl?: string; cards?: MetaCardUi[]; link: string; cta?: string };
+type MetaAd = { name: string; primaryText: string; headline: string; description?: string; imageUrl?: string; cards?: MetaCardUi[]; videoId?: string; thumbnailUrl?: string; link: string; cta?: string };
 type Audience = { id: string; name: string };
-type Spec = { dailyBudget?: number; lifetimeBudget?: number; adSets?: { name: string; locations: Location[]; audiences?: Audience[]; excludeAudiences?: Audience[]; dailyBudget?: number; lifetimeBudget?: number }[]; locations?: Location[]; negatives?: string[]; groups?: GoogleGroup[]; ads?: MetaAd[]; startDate?: string; endDate?: string; ageMin?: number; ageMax?: number; audiences?: { id: string; name: string }[]; excludeAudiences?: { id: string; name: string }[] };
+type Spec = { goal?: MetaGoal; eventId?: string; dailyBudget?: number; lifetimeBudget?: number; adSets?: { name: string; locations: Location[]; audiences?: Audience[]; excludeAudiences?: Audience[]; dailyBudget?: number; lifetimeBudget?: number }[]; locations?: Location[]; negatives?: string[]; groups?: GoogleGroup[]; ads?: MetaAd[]; startDate?: string; endDate?: string; ageMin?: number; ageMax?: number; audiences?: { id: string; name: string }[]; excludeAudiences?: { id: string; name: string }[] };
 type Draft = {
   id: string; name: string; rationale: string | null; spec: Spec; status: "draft" | "created" | "rejected" | "error";
   external_ids: Record<string, unknown> | null; last_error: string | null; last_check: { ok: boolean; message: string; at: string } | null;
@@ -24,6 +25,7 @@ type Campaign = { id: string; name: string; status: string; type?: string; daily
 type Data = {
   missingEnv: string[]; connected: boolean; account: string; redirectUri: string | null;
   campaigns: Campaign[] | null; campaignsError: string | null; drafts: Draft[];
+  videos?: Record<string, { picture: string; length: number; status: string } | null>;
 };
 
 const LABEL: Record<Platform, string> = { google: "Google Ads", meta: "Meta Ads" };
@@ -236,6 +238,8 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
             </div>
           )}
 
+          {data.connected && <CustomerListsPanel adminToken={adminToken} platform={platform} />}
+
           {/* Drafts */}
           <div className="space-y-4">
             <div className="flex flex-wrap gap-2">
@@ -273,6 +277,8 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
                   <p className="text-white/70 text-sm"><span className="text-white/50">Where:</span> {d.spec.locations?.map(l => `${l.label} (${l.radiusMiles} mi)`).join(" · ") || "—"}</p>
                 ) : (
                   <div className="space-y-2">
+                    <p className="text-white/70 text-sm"><span className="text-white/50">Goal:</span> {META_GOAL_LABEL[d.spec.goal ?? "sales"]}
+                      {d.spec.goal === "event_responses" && d.spec.eventId && <a href={facebookEventUrl(d.spec.eventId)} target="_blank" rel="noreferrer" className="text-yellow-400 text-xs inline-flex items-center gap-1 ml-2">Facebook event<ExternalLink size={11} /></a>}</p>
                     <p className="text-white/70 text-sm"><span className="text-white/50">Ages:</span> {Math.max(21, d.spec.ageMin ?? 21)}–{d.spec.ageMax ?? "65+"}</p>
                     {metaAdSets(d.spec as unknown as MetaSpec).map(s => (
                       <div key={s.name} className="rounded-lg border border-white/10 px-3 py-2 text-sm text-white/75">
@@ -314,6 +320,14 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
                               </div>
                             ))}
                           </div>
+                        ) : a.videoId ? (
+                          <div className="relative">
+                            {/* eslint-disable-next-line @next/next/no-img-element -- video thumbnail from Meta */}
+                            <img src={a.thumbnailUrl || data?.videos?.[a.videoId]?.picture || ""} alt="" className="w-full aspect-[9/16] max-h-96 object-cover bg-white/5" />
+                            <span className="absolute left-2 top-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
+                              ▶ Video {data?.videos?.[a.videoId] ? `· ${Math.round(data.videos[a.videoId]!.length)}s${data.videos[a.videoId]!.status !== "ready" ? ` · ${data.videos[a.videoId]!.status}` : ""}` : "· not found in the ad account"}
+                            </span>
+                          </div>
                         ) : (
                           <>
                             {/* eslint-disable-next-line @next/next/no-img-element -- external ad creative preview */}
@@ -322,12 +336,12 @@ export default function AdsSection({ adminToken, platform }: { adminToken: strin
                         )}
                         <div className="flex items-center justify-between gap-2 px-3 py-2 bg-white/[0.04]">
                           <div className="min-w-0">
-                            <p className="text-white/40 text-[10px] uppercase truncate">{a.link.replace("https://", "")}</p>
+                            <p className="text-white/40 text-[10px] uppercase truncate">{d.spec.goal === "event_responses" ? "Facebook event" : a.link.replace("https://", "")}</p>
                             {!a.cards?.length && <p className="text-white text-sm font-semibold">{a.headline}</p>}
                             {!a.cards?.length && a.description && <p className="text-white/60 text-xs">{a.description}</p>}
                             {!!a.cards?.length && <p className="text-white/60 text-xs">Carousel · {a.cards.length} cards, shown in this order</p>}
                           </div>
-                          <span className="flex-shrink-0 rounded-md bg-white/10 px-2 py-1 text-[11px] text-white">{(a.cta || "BUY_TICKETS").replace(/_/g, " ").toLowerCase().replace(/^./, c => c.toUpperCase())}</span>
+                          <span className="flex-shrink-0 rounded-md bg-white/10 px-2 py-1 text-[11px] text-white">{(d.spec.goal === "event_responses" ? "INTERESTED" : a.cta || "BUY_TICKETS").replace(/_/g, " ").toLowerCase().replace(/^./, c => c.toUpperCase())}</span>
                         </div>
                       </div>
                     ))}

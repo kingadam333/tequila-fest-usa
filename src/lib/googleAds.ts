@@ -131,10 +131,12 @@ export function googleAdsHeaders(): Record<string, string> {
   };
 }
 
-async function adsCall(db: SupabaseClient, method: string, payload: unknown) {
+/** POST to customers/<id>/<method>, or to a full resource path ("customers/…/offlineUserDataJobs/…:run"). */
+export async function adsCall(db: SupabaseClient, method: string, payload: unknown) {
   const e = env();
   const access_token = await googleAccessToken(db);
-  const res = await fetch(`${ADS_API}/customers/${e.customerId}/${method}`, {
+  const url = method.startsWith("customers/") ? `${ADS_API}/${method}` : `${ADS_API}/customers/${e.customerId}/${method}`;
+  const res = await fetch(url, {
     method: "POST",
     headers: {
       "content-type": "application/json",

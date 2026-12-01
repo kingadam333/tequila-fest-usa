@@ -4,7 +4,7 @@ import { supabaseAdmin } from "@/lib/supabase";
 import { verifyAdminToken, unauthorizedResponse } from "@/lib/adminAuth";
 import { googleProblems, metaProblems, type AdDraft, type GoogleSearchSpec, type MetaSpec } from "@/lib/adsShared";
 import { googleCampaigns, googleConnected, googleMissingEnv, googleRedirectUri } from "@/lib/googleAds";
-import { metaAccountLabel, metaCampaigns, metaMissingEnv } from "@/lib/metaAds";
+import { metaAccountLabel, metaCampaigns, metaMissingEnv, metaVideoPreviews } from "@/lib/metaAds";
 
 export const maxDuration = 60;
 
@@ -35,8 +35,16 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // Thumbnails and lengths of library videos the Meta drafts use.
+  let videos = {};
+  if (platform === "meta" && connected) {
+    const ids = drafts.flatMap((d) => ((d.spec as MetaSpec).ads ?? []).map((a) => a.videoId).filter((v): v is string => !!v));
+    if (ids.length) videos = await metaVideoPreviews(ids).catch(() => ({}));
+  }
+
   return NextResponse.json({
     platform,
+    videos,
     missingEnv: missing,
     connected,
     account: platform === "google" ? (process.env.GOOGLE_ADS_CUSTOMER_ID || "") : metaAccountLabel(),

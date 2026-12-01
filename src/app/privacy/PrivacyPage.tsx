@@ -2,7 +2,7 @@ import Navbar from "@/components/Navbar";
 import OfficialBanner from "@/components/OfficialBanner";
 import Footer from "@/components/Footer";
 
-const LAST_UPDATED = "August 4, 2026";
+const LAST_UPDATED = "December 1, 2026";
 
 const SECTIONS: { title: string; body: React.ReactNode }[] = [
   {
@@ -93,6 +93,12 @@ const SECTIONS: { title: string; body: React.ReactNode }[] = [
           <li><strong className="text-white">Supabase</strong> — secure database hosting</li>
           <li><strong className="text-white">Google (Analytics, Ads, Tag Manager)</strong> and <strong className="text-white">Meta (Pixel)</strong> — site analytics and advertising</li>
         </ul>
+        <p className="mt-3">
+          To show our event ads to past attendees and to people like them, we may share your email address and phone
+          number with Google and Meta in hashed (scrambled) form. They use it only to match you to an account, not to
+          learn your contact details. To opt out, email us using the address in Section 11 and we will remove you
+          from these lists.
+        </p>
         <p className="mt-3">
           We do not sell your personal information to third parties. We may disclose information if required by
           law, or to protect the rights, property, or safety of Tequila Fest USA, our attendees, or others.

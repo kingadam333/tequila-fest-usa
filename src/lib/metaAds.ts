@@ -12,7 +12,7 @@
 // Alcohol: every ad set targets 21+ (Meta's alcohol policy requires age
 // targeting at or above the local legal age), and optimises for the pixel's
 // Purchase event — the same `purchase` the site already sends through GTM.
-import { META_CITY_IDENTITY, isTequilaFestCampaign, metaAdSetBudgets, metaAdSets, type CampaignRow, type MetaAdSet, type MetaSpec } from "@/lib/adsShared";
+import { META_CITY_IDENTITY, facebookEventUrl, isTequilaFestCampaign, metaAdSetBudgets, metaAdSets, metaGoal, type CampaignRow, type MetaAdSet, type MetaSpec } from "@/lib/adsShared";
 
 const env = () => ({
   token: process.env.META_ADS_ACCESS_TOKEN || "",
@@ -28,11 +28,12 @@ export function metaMissingEnv(): string[] {
   return [!e.token && "META_ADS_ACCESS_TOKEN", !e.account && "META_AD_ACCOUNT_ID"].filter(Boolean) as string[];
 }
 
+export const metaAccountId = () => env().account;
 export const metaAccountLabel = () => (env().account ? `act_${env().account}` : "");
 
 type Json = Record<string, unknown>;
 
-async function graph(path: string, opts: { method?: "GET" | "POST" | "DELETE"; params?: Json } = {}): Promise<Json> {
+export async function graph(path: string, opts: { method?: "GET" | "POST" | "DELETE"; params?: Json } = {}): Promise<Json> {
   const e = env();
   const method = opts.method ?? "GET";
   // Token in a header, not the query string, so it never lands in URL logs.
@@ -108,9 +109,20 @@ export async function metaCampaigns(): Promise<CampaignRow[]> {
     .sort((a, b) => b.spend - a.spend || a.name.localeCompare(b.name));
 }
 
+// Goal → campaign objective and ad-set optimisation. Each pair was checked
+// against Meta with validate_only on Dec 1 2026: EVENT_RESPONSES is only
+// accepted with destination_type ON_EVENT; THRUPLAY under OUTCOME_AWARENESS.
+const OBJECTIVE = { sales: "OUTCOME_SALES", video_views: "OUTCOME_AWARENESS", event_responses: "OUTCOME_ENGAGEMENT" } as const;
+function adSetGoal(spec: MetaSpec, pageId: string) {
+  const goal = metaGoal(spec);
+  if (goal === "video_views") return { optimization_goal: "THRUPLAY", promoted_object: { page_id: pageId } };
+  if (goal === "event_responses") return { optimization_goal: "EVENT_RESPONSES", destination_type: "ON_EVENT", promoted_object: { page_id: pageId } };
+  return { optimization_goal: "OFFSITE_CONVERSIONS", promoted_object: { pixel_id: env().pixelId, custom_event_type: "PURCHASE" } };
+}
+
 const campaignParams = (name: string, spec: MetaSpec) => ({
   name,
-  objective: "OUTCOME_SALES",
+  objective: OBJECTIVE[metaGoal(spec)],
   status: "PAUSED",
   special_ad_categories: [],
   buying_type: "AUCTION",
@@ -134,9 +146,28 @@ const adSetBudget = (set: MetaAdSet) =>
       ? { daily_budget: cents(set.dailyBudget), bid_strategy: "LOWEST_COST_WITHOUT_CAP" }
       : {};
 
-/** Every image a draft uses (single-image ads and carousel cards). */
+/** Every image a draft uses (single-image ads, carousel cards, video thumbnails). */
 const adImages = (spec: MetaSpec) =>
-  spec.ads.flatMap((ad) => (ad.cards?.length ? ad.cards.map((c, i) => ({ label: `${ad.name} card ${i + 1}`, url: c.imageUrl })) : [{ label: ad.name, url: ad.imageUrl ?? "" }]));
+  spec.ads.flatMap((ad) =>
+    ad.videoId
+      ? ad.thumbnailUrl ? [{ label: `${ad.name} thumbnail`, url: ad.thumbnailUrl }] : []
+      : ad.cards?.length ? ad.cards.map((c, i) => ({ label: `${ad.name} card ${i + 1}`, url: c.imageUrl })) : [{ label: ad.name, url: ad.imageUrl ?? "" }]);
+
+/** A library video must be finished processing before an ad can use it. */
+async function videoInfo(videoId: string) {
+  const v = await graph(videoId, { params: { fields: "status,picture,length,title" } });
+  const status = String(((v.status as Json)?.video_status) ?? "");
+  return { ready: status === "ready", status, picture: String(v.picture ?? ""), length: num(v.length), title: String(v.title ?? "") };
+}
+
+/** Thumbnails/lengths for the admin preview; a missing video comes back as null. */
+export async function metaVideoPreviews(ids: string[]): Promise<Record<string, { picture: string; length: number; status: string } | null>> {
+  const out: Record<string, { picture: string; length: number; status: string } | null> = {};
+  for (const id of [...new Set(ids)].slice(0, 30)) {
+    try { const v = await videoInfo(id); out[id] = { picture: v.picture, length: v.length, status: v.status }; } catch { out[id] = null; }
+  }
+  return out;
+}
 
 const targeting = (spec: MetaSpec, set: MetaAdSet) => ({
   geo_locations: {
@@ -148,6 +179,8 @@ const targeting = (spec: MetaSpec, set: MetaAdSet) => ({
   ...(set.excludeAudiences?.length ? { excluded_custom_audiences: set.excludeAudiences.map((a) => ({ id: a.id })) } : {}),
   // Keep Meta from widening the audience past the 21+ / location limits above.
   targeting_automation: { advantage_audience: 0 },
+  // Event RSVPs happen on Facebook only.
+  ...(metaGoal(spec) === "event_responses" ? { publisher_platforms: ["facebook"] } : {}),
 });
 
 /** Meta checks the campaign without creating it; every image must also load. */
@@ -165,12 +198,23 @@ export async function metaCheck(name: string, spec: MetaSpec): Promise<string> {
   identity(spec);
   name = campaignName(name);
   await graph(`act_${env().account}/campaigns`, { method: "POST", params: { ...campaignParams(name, spec), execution_options: ["validate_only"] } });
+  for (const ad of spec.ads) if (ad.videoId) {
+    const v = await videoInfo(ad.videoId).catch(() => null);
+    if (!v) throw new Error(`Video ${ad.videoId} for "${ad.name}" isn't in the ad account's video library.`);
+    if (!v.ready) throw new Error(`Video ${ad.videoId} for "${ad.name}" is still processing (${v.status}) — try again in a few minutes.`);
+  }
+  if (metaGoal(spec) === "event_responses") {
+    const ev = await graph(String(spec.eventId), { params: { fields: "name,start_time,is_canceled" } }).catch(() => null);
+    if (!ev) throw new Error(`Facebook event ${spec.eventId} can't be read — check the id and that it belongs to the city's Page.`);
+    if (ev.is_canceled) throw new Error(`Facebook event "${ev.name}" is cancelled.`);
+    if (Date.parse(String(ev.start_time)) < Date.now()) throw new Error(`Facebook event "${ev.name}" has already started or passed.`);
+  }
   for (const img of adImages(spec)) {
     const res = await fetch(img.url, { method: "GET", signal: AbortSignal.timeout(20_000) });
     const type = res.headers.get("content-type") || "";
     if (!res.ok || !type.startsWith("image/")) throw new Error(`The image for "${img.label}" didn't load as an image (${res.status} ${type || "no type"}).`);
   }
-  return "Meta accepted the campaign settings and every image loads. Ad text is reviewed by Meta when the ads are created.";
+  return "Meta accepted the campaign settings; every image loads and every video is ready. Ad text is reviewed by Meta when the ads are created.";
 }
 
 async function uploadImage(url: string): Promise<string> {
@@ -202,9 +246,43 @@ export async function metaCreate(name: string, spec: MetaSpec) {
       if (!hashes.has(url)) hashes.set(url, await uploadImage(url));
       return hashes.get(url)!;
     };
+    const goal = metaGoal(spec);
+    const eventLink = goal === "event_responses" ? facebookEventUrl(String(spec.eventId)) : "";
     for (const ad of spec.ads) {
       const cta = ad.cta || "BUY_TICKETS";
-      const linkData = ad.cards?.length
+      if (ad.videoId) {
+        const v = await videoInfo(ad.videoId);
+        if (!v.ready) throw new Error(`Video ${ad.videoId} for "${ad.name}" is still processing.`);
+        const videoData = {
+          video_id: ad.videoId,
+          ...(ad.thumbnailUrl ? { image_hash: await hashFor(ad.thumbnailUrl) } : { image_url: v.picture }),
+          message: ad.primaryText,
+          title: ad.headline,
+          ...(ad.description ? { link_description: ad.description } : {}),
+          call_to_action: goal === "event_responses"
+            ? { type: "EVENT_RSVP", value: { event_id: String(spec.eventId) } }
+            : { type: cta, value: { link: ad.link } },
+        };
+        const creative = await graph(`act_${e.account}/adcreatives`, {
+          method: "POST",
+          params: {
+            name: `${name} — ${ad.name}`,
+            object_story_spec: { page_id: who.pageId, ...(who.instagramUserId && goal !== "event_responses" ? { instagram_user_id: who.instagramUserId } : {}), video_data: videoData },
+          },
+        });
+        creativeIds.push(String(creative.id));
+        continue;
+      }
+      const linkData = goal === "event_responses"
+        ? {
+            link: eventLink,
+            event_id: String(spec.eventId),
+            message: ad.primaryText,
+            name: ad.headline,
+            ...(ad.description ? { description: ad.description } : {}),
+            image_hash: await hashFor(ad.imageUrl ?? ""),
+          }
+        : ad.cards?.length
         ? {
             link: ad.link,
             message: ad.primaryText,
@@ -235,7 +313,8 @@ export async function metaCreate(name: string, spec: MetaSpec) {
           name: `${name} — ${ad.name}`,
           object_story_spec: {
             page_id: who.pageId,
-            ...(who.instagramUserId ? { instagram_user_id: who.instagramUserId } : {}),
+            // RSVPs only exist on Facebook, so event ads post from the Page alone.
+            ...(who.instagramUserId && goal !== "event_responses" ? { instagram_user_id: who.instagramUserId } : {}),
             link_data: linkData,
           },
         },
@@ -252,8 +331,7 @@ export async function metaCreate(name: string, spec: MetaSpec) {
           campaign_id: campaignId,
           status: "PAUSED",
           billing_event: "IMPRESSIONS",
-          optimization_goal: "OFFSITE_CONVERSIONS",
-          promoted_object: { pixel_id: e.pixelId, custom_event_type: "PURCHASE" },
+          ...adSetGoal(spec, who.pageId),
           targeting: targeting(spec, set),
           ...adSetBudget(set),
           ...(spec.startDate ? { start_time: `${spec.startDate}T00:00:00-0500` } : {}),

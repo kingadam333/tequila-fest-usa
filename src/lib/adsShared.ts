@@ -28,6 +28,18 @@ export type GoogleSearchSpec = {
 
 export type MetaCta = "BUY_TICKETS" | "LEARN_MORE" | "SHOP_NOW" | "SIGN_UP" | "GET_OFFER";
 
+/**
+ * What the campaign is for (Dec 2026):
+ * - sales: ticket purchases on tequilafestusa.com (pixel Purchase). Default.
+ * - video_views: ThruPlay. Cheap reach whose viewers are retargeted later.
+ * - event_responses: "Going"/"Interested" on the city Page's Facebook event.
+ *   Needs `eventId`; the ad opens the event instead of the website.
+ */
+export type MetaGoal = "sales" | "video_views" | "event_responses";
+export const META_GOAL_LABEL: Record<MetaGoal, string> = { sales: "Ticket sales", video_views: "Video views (ThruPlay)", event_responses: "Facebook event responses" };
+export const metaGoal = (spec: { goal?: MetaGoal }): MetaGoal => spec?.goal ?? "sales";
+export const facebookEventUrl = (eventId: string) => `https://www.facebook.com/events/${eventId}/`;
+
 // Each city has its own Facebook Page + Instagram account; ads post as that
 // city (tickets are still bought on tequilafestusa.com). IDs read from the
 // Graph API with the Agave Assistant token, Nov 30 2026.
@@ -81,6 +93,8 @@ export function budgetLabel(spec: { dailyBudget?: number; lifetimeBudget?: numbe
 
 export type MetaSpec = {
   city?: MetaCity; // which city's Page / Instagram the ads post as
+  goal?: MetaGoal; // default "sales"
+  eventId?: string; // Facebook event id — required for goal "event_responses"
   // Set exactly one, in dollars, on the campaign (Advantage campaign budget —
   // Meta splits it between the ad sets), or instead give each ad set its own
   // budget (see MetaAdSet). A total budget needs an endDate.
@@ -103,11 +117,16 @@ export type MetaSpec = {
     primaryText: string;
     headline: string;
     description?: string;
-    imageUrl?: string; // single-image ad; leave out when `cards` is set
+    imageUrl?: string; // single-image ad; leave out when `cards` or `videoId` is set
+    // Video ad: the video's id in the ad account's video library (finished
+    // cuts are uploaded there first). thumbnailUrl is optional — Meta's own
+    // frame is used without it.
+    videoId?: string;
+    thumbnailUrl?: string;
     // Carousel ad: 2–10 cards shown in this order (Meta's auto-reordering is
     // turned off, so the first card — the event creative — stays first).
     cards?: MetaCard[];
-    link: string;
+    link: string; // ignored for event_responses (the ad opens the Facebook event)
     cta?: MetaCta;
   }[];
 };
@@ -196,10 +215,22 @@ export function metaProblems(spec: MetaSpec): string[] {
   if (spec?.city !== undefined && !(spec.city in META_CITY_IDENTITY)) p.push(`Unknown city "${spec.city}".`);
   for (const d of [spec?.startDate, spec?.endDate]) if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) p.push(`Date "${d}" must be YYYY-MM-DD.`);
   if (spec?.startDate && spec?.endDate && spec.endDate <= spec.startDate) p.push("End date must be after the start date.");
+  const goal = metaGoal(spec);
+  if (!(goal in META_GOAL_LABEL)) p.push(`Unknown goal "${spec.goal}".`);
+  if (goal === "event_responses") {
+    if (!/^\d{6,25}$/.test(String(spec.eventId ?? ""))) p.push("Event-response ads need the Facebook event id (eventId).");
+    if (!spec.city) p.push("Event-response ads need a city — the event belongs to that city's Page.");
+  } else if (spec?.eventId !== undefined) p.push("eventId only applies to goal \"event_responses\".");
   if (!Array.isArray(spec?.ads) || !spec.ads.length) return [...p, "No ads."];
   if (spec.ads.length > 10) p.push("At most 10 ads per draft.");
   for (const a of spec.ads) {
     const n = `Ad "${a.name}"`;
+    if (a.videoId !== undefined) {
+      if (!/^\d{6,25}$/.test(String(a.videoId))) p.push(`${n}: videoId must be the numeric id from the ad account's video library.`);
+      if (a.imageUrl || a.cards) p.push(`${n}: a video ad can't also have imageUrl or cards.`);
+      if (a.thumbnailUrl && !/^https:\/\//.test(a.thumbnailUrl)) p.push(`${n}: thumbnail must be an https:// URL.`);
+    } else if (goal === "video_views") p.push(`${n}: video-view campaigns need a video (videoId).`);
+    if (goal === "event_responses" && a.cards) p.push(`${n}: event-response ads are a single image or a video, not a carousel.`);
     if (!a.primaryText?.trim()) p.push(`${n}: no primary text.`);
     else if (a.primaryText.length > 2200) p.push(`${n}: primary text is over 2,200 characters.`);
     if (!a.headline?.trim()) p.push(`${n}: no headline.`);
@@ -215,8 +246,8 @@ export function metaProblems(spec: MetaSpec): string[] {
         if (c?.description && c.description.length > 30) p.push(`${cn}: description over 30 characters (${c.description.length}).`);
         if (c?.link && !SITE.test(c.link)) p.push(`${cn}: the link must be on https://www.tequilafestusa.com.`);
       }
-    } else if (!/^https:\/\//.test(a.imageUrl || "")) p.push(`${n}: image must be an https:// URL.`);
-    if (!SITE.test(a.link || "")) p.push(`${n}: the link must be on https://www.tequilafestusa.com.`);
+    } else if (a.videoId === undefined && !/^https:\/\//.test(a.imageUrl || "")) p.push(`${n}: image must be an https:// URL.`);
+    if (goal !== "event_responses" && !SITE.test(a.link || "")) p.push(`${n}: the link must be on https://www.tequilafestusa.com.`);
   }
   return p;
 }
