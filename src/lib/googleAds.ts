@@ -168,7 +168,7 @@ const num = (v: unknown) => Number(v ?? 0) || 0;
 
 /** Every campaign that isn't removed, with last-30-day results (Performance Max included). */
 export async function googleCampaigns(db: SupabaseClient): Promise<CampaignRow[]> {
-  const base = "campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type, campaign_budget.amount_micros";
+  const base = "campaign.id, campaign.name, campaign.status, campaign.serving_status, campaign.advertising_channel_type, campaign_budget.amount_micros";
   // Two queries: a campaign with no activity has no rows once a date range is applied.
   const [all, stats] = await Promise.all([
     adsQuery(db, `SELECT ${base} FROM campaign WHERE campaign.status != 'REMOVED'`),
@@ -180,7 +180,9 @@ export async function googleCampaigns(db: SupabaseClient): Promise<CampaignRow[]
     return {
       id: String(r.campaign?.id),
       name: String(r.campaign?.name ?? ""),
-      status: String(r.campaign?.status ?? ""),
+      // Google keeps a finished campaign ENABLED (serving_status ENDED); show
+      // it as ENDED so it doesn't read as running.
+      status: r.campaign?.servingStatus === "ENDED" ? "ENDED" : String(r.campaign?.status ?? ""),
       type: String(r.campaign?.advertisingChannelType ?? ""),
       dailyBudget: r.campaignBudget?.amountMicros ? num(r.campaignBudget.amountMicros) / 1_000_000 : null,
       spend: num(m.costMicros) / 1_000_000,
@@ -189,7 +191,10 @@ export async function googleCampaigns(db: SupabaseClient): Promise<CampaignRow[]
       conversions: num(m.conversions),
       conversionValue: num(m.conversionsValue),
     };
-  }).sort((a, b) => b.spend - a.spend || a.name.localeCompare(b.name));
+  })
+    // Same rule as the Meta table: hide campaigns that had ended and did nothing in the window.
+    .filter((r) => r.status !== "ENDED" || r.spend > 0 || r.impressions > 0)
+    .sort((a, b) => b.spend - a.spend || a.name.localeCompare(b.name));
 }
 
 // ── changing ─────────────────────────────────────────────────────────────────
