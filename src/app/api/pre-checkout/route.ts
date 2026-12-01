@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { metaBrowserContext } from "@/lib/metaConversions";
 import { stripe } from "@/lib/stripe";
 import { TICKET_PRICES, TICKET_LABELS, type TicketType } from "@/lib/ticket-config";
 import { getEvent } from "@/lib/events";
@@ -180,6 +181,8 @@ export async function POST(req: NextRequest) {
       discountAmount: coupon ? coupon.discount.toFixed(2) : "",
       refCode: refCode || "",
       affiliateCode,
+      // For the Meta Conversions API Purchase the webhook sends (match quality).
+      ...metaBrowserContext(req),
     },
     payment_intent_data: {
       description: `${label} — ${ticketSummary}`,

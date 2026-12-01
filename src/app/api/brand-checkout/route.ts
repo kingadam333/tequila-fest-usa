@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { metaBrowserContext } from "@/lib/metaConversions";
 import { stripe } from "@/lib/stripe";
 import { supabaseAdmin } from "@/lib/supabase";
 import { verifyTurnstile } from "@/lib/turnstile";
@@ -87,6 +88,8 @@ export async function POST(req: NextRequest) {
       cities: cityList.join(","),
       cityLabels,
       amount: String(amount),
+      // For the Meta Conversions API Purchase the webhook sends (match quality).
+      ...metaBrowserContext(req),
     },
   });
 

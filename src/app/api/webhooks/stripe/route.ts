@@ -9,6 +9,12 @@ import { TICKET_LABELS } from "@/lib/stripe";
 import type Stripe from "stripe";
 import crypto from "crypto";
 import { handleSponsorCheckoutCompleted } from "@/lib/sponsorReservations";
+import { sendMetaPurchase, type MetaBrowserContext } from "@/lib/metaConversions";
+
+// Browser details /api/pre-checkout and /api/brand-checkout put in the session metadata.
+const browserFrom = (md: Stripe.Metadata | null | undefined): MetaBrowserContext => ({
+  fbp: md?.fbp || undefined, fbc: md?.fbc || undefined, clientIp: md?.clientIp || undefined, clientUa: md?.clientUa || undefined,
+});
 
 // Disable body parsing — Stripe needs raw body for signature verification
 export async function POST(req: NextRequest) {
@@ -190,6 +196,14 @@ async function handleCheckoutComplete(session: Stripe.Checkout.Session) {
       if (orderError) {
         console.error("Supabase order insert error:", orderError);
       } else if (order) {
+        // Meta Conversions API — after the insert, which is unique on
+        // stripe_session_id, so a retried webhook can't send it twice.
+        const addr = (billingAddress || session.customer_details?.address || null) as { city?: string; state?: string; postal_code?: string; country?: string } | null;
+        await sendMetaPurchase({
+          orderNumber, value: amountTotal, email: customerEmail, phone: customerPhone || session.customer_details?.phone,
+          name: customerName, address: addr, contentName: `${eventCity || event?.city || ""} ${ticketSummary || ticketType || "Tickets"}`.trim(),
+          quantity: qty, sourcePath: "/ticket-confirmation", browser: browserFrom(session.metadata),
+        });
         // Counted only once the order row exists, so a retried webhook whose
         // insert fails can't count the same purchase twice.
         if (session.metadata?.couponCode) {
@@ -483,6 +497,13 @@ async function handleVendorPaid(session: Stripe.Checkout.Session) {
       approval_email_click_count: Math.max(app.approval_email_click_count || 0, 1),
     }).eq("id", vendorApplicationId);
 
+    // Past the app.paid guard, so this runs once per vendor payment.
+    await sendMetaPurchase({
+      orderNumber, value: amountTotal, email: app.email || session.customer_details?.email, phone: app.phone,
+      name: app.name, address: session.customer_details?.address || null, contentName: `Vendor Spot — ${app.business_name}`,
+      sourcePath: "/vendor-payment-success",
+    });
+
     // Payment Links bake payment_intent_data.description in at *link creation*
     // time, so links generated before that field existed (or before an app
     // was re-approved) still produce PaymentIntents with no description. Set
@@ -685,6 +706,12 @@ async function handleBrandPackagePaid(session: Stripe.Checkout.Session) {
           brand_contact_id: brandContactId,
         });
       }
+      // Only reached the first time this order is marked paid.
+      await sendMetaPurchase({
+        orderNumber, value: amount, email: contactEmail, phone: contactPhone, name: contactName,
+        address: session.customer_details?.address || null, contentName: `${tier} Brand Package — ${brandName}`,
+        sourcePath: "/brand-packages/success", browser: browserFrom(session.metadata),
+      });
     } catch (err) {
       console.error("brand_package_orders write failed:", err);
     }
