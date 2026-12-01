@@ -329,7 +329,7 @@ export async function metaCreate(name: string, spec: MetaSpec) {
         params: {
           name: `${name} — ${set.name}`,
           campaign_id: campaignId,
-          status: "PAUSED",
+          status: "ACTIVE",
           billing_event: "IMPRESSIONS",
           ...adSetGoal(spec, who.pageId),
           targeting: targeting(spec, set),
@@ -343,7 +343,7 @@ export async function metaCreate(name: string, spec: MetaSpec) {
         if (!adInAdSet(ad, set.name)) continue;
         const created = await graph(`act_${e.account}/ads`, {
           method: "POST",
-          params: { name: `${set.name} — ${ad.name}`, adset_id: String(adSet.id), creative: { creative_id: creativeIds[i] }, status: "PAUSED" },
+          params: { name: `${set.name} — ${ad.name}`, adset_id: String(adSet.id), creative: { creative_id: creativeIds[i] }, status: "ACTIVE" },
         });
         adIds.push(String(created.id));
       }
@@ -356,9 +356,13 @@ export async function metaCreate(name: string, spec: MetaSpec) {
 }
 
 /**
- * ACTIVE also switches on the campaign's ad sets and ads (a draft creates all
- * three paused); PAUSED stops the campaign only, so turning it back on resumes
- * exactly what was running.
+ * ACTIVE also switches on any paused ad sets and ads. Since Dec 1 2026 drafts
+ * create the ad sets and ads ACTIVE under a PAUSED campaign (the campaign alone
+ * keeps everything from spending), so this is normally one call: switching
+ * every child on one by one hit Meta's per-ad-account rate limit ("Ad Account
+ * Has Too Many API Calls") on a 3-ad-set, 9-ad campaign. Campaigns created
+ * before then still have paused children, which this turns on. PAUSED stops the
+ * campaign only, so turning it back on resumes exactly what was running.
  */
 export async function setMetaCampaignStatus(campaignId: string, status: "ACTIVE" | "PAUSED") {
   const id = campaignId.replace(/\D/g, "");
