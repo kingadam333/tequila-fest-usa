@@ -102,13 +102,13 @@ export default function MarketingPlanSection({ adminToken }: { adminToken: strin
 
   const phaseRange = (p: PlanPhase) => {
     if (!eventDate) return null;
-    const r: Partial<Record<PlanPhase, [number, number]>> = { build: [60, 29], push: [28, 8], final: [7, 0], post: [-1, -14] };
+    const r: Partial<Record<PlanPhase, [number, number]>> = { announce: [120, 61], build: [60, 29], push: [28, 8], final: [7, 0], post: [-1, -14] };
     const x = r[p]; return x ? `${fmt(offsetDate(eventDate, x[0]))} – ${fmt(offsetDate(eventDate, x[1]))}` : null;
   };
   const currentPhase: PlanPhase | null = (() => {
     if (!eventDate) return null;
     const d = daysUntil(eventDate);
-    return d > 60 ? "holiday" : d >= 29 ? "build" : d >= 8 ? "push" : d >= 0 ? "final" : "post";
+    return d > 120 ? "holiday" : d > 60 ? "announce" : d >= 29 ? "build" : d >= 8 ? "push" : d >= 0 ? "final" : "post";
   })();
 
   const save = () => form && run(async () => {

@@ -537,8 +537,8 @@ export default function EventPage({ event, ogImage, dbStatus }: { event: EventDa
             {/* VIP + GA row */}
             <div className={`grid gap-6 ${gaTicket ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1 max-w-xl mx-auto"}`}>
 
-              {/* VIP */}
-              <motion.div initial={{ opacity: 0, y: 30 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ delay: 0.1 }} className="relative">
+              {/* VIP — id="vip" is the landing anchor for the VIP ads (/events/<city>#vip) */}
+              <motion.div id="vip" initial={{ opacity: 0, y: 30 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ delay: 0.1 }} className="relative scroll-mt-28">
                 <div className="absolute -top-3 left-1/2 -translate-x-1/2 z-10">
                   <span className="bg-gradient-to-r from-[#888] to-white text-black text-xs font-bold px-4 py-1 rounded-full uppercase tracking-wider whitespace-nowrap">✦ Premium Experience</span>
                 </div>
