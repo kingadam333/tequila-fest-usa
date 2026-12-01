@@ -11,6 +11,7 @@ import Footer from "@/components/Footer";
 import Turnstile from "@/components/Turnstile";
 import HoneypotField from "@/components/HoneypotField";
 import { HONEYPOT_FIELD } from "@/lib/spamGuard";
+import { trackLead } from "@/lib/trackLead";
 import { sponsorEventOptions, sponsorEventLabel, type SponsorPackage } from "@/lib/sponsorPackages";
 
 // `events` = how many festival dates the option covers; price = pricePerCity × events.
@@ -268,6 +269,7 @@ export default function BrandPackagesPage({ sponsorPackages, closedEventIds = []
       });
       const data = await res.json();
       if (!res.ok || !data.url) throw new Error(data.error || "Checkout failed");
+      trackLead({ type: "brand_checkout", value: checkout.total, cities: checkout.cities, email: coEmail, phone: coPhone });
       window.location.href = data.url;
     } catch (err: any) {
       setCoError(err.message || "Something went wrong");
@@ -298,6 +300,7 @@ export default function BrandPackagesPage({ sponsorPackages, closedEventIds = []
         const data = await res.json().catch(() => ({}));
         throw new Error(data.error || "Submission failed");
       }
+      trackLead({ type: "brand_inquiry", email: form.email, phone: form.phone });
       setSubmitted(true);
     } catch (err: any) {
       setError(err.message || "Something went wrong");

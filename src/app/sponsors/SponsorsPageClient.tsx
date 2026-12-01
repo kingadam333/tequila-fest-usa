@@ -9,6 +9,7 @@ import Footer from "@/components/Footer";
 import Turnstile from "@/components/Turnstile";
 import HoneypotField from "@/components/HoneypotField";
 import { HONEYPOT_FIELD } from "@/lib/spamGuard";
+import { trackLead } from "@/lib/trackLead";
 import { sponsorEventOptions, sponsorTotal, type SponsorPackage } from "@/lib/sponsorPackages";
 
 
@@ -306,6 +307,7 @@ function ReserveModal({ pkg, closedEventIds, onClose }: { pkg: SponsorPackage; c
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Something went wrong. Please try again.");
+      trackLead({ type: "sponsor_request", value: total, cities: events, email: form.contactEmail, phone: form.contactPhone });
       setDone(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong. Please try again.");

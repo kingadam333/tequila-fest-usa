@@ -9,6 +9,7 @@ import Footer from "@/components/Footer";
 import Turnstile from "@/components/Turnstile";
 import HoneypotField from "@/components/HoneypotField";
 import { HONEYPOT_FIELD } from "@/lib/spamGuard";
+import { trackLead } from "@/lib/trackLead";
 
 
 const PERKS = [
@@ -60,7 +61,10 @@ export default function AffiliatesPage() {
         }),
       });
       const data = await res.json();
-      if (res.ok) setSubmitted(true);
+      if (res.ok) {
+        trackLead({ type: "affiliate_application", email: form.email, phone: form.phone });
+        setSubmitted(true);
+      }
       else {
         setError(data.error || "Something went wrong. Please try again.");
         setCaptchaToken("");

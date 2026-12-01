@@ -7,6 +7,7 @@ import Navbar from "@/components/Navbar";
 import OfficialBanner from "@/components/OfficialBanner";
 import Footer from "@/components/Footer";
 import Turnstile from "@/components/Turnstile";
+import { trackLead } from "@/lib/trackLead";
 
 
 const VENDOR_TYPES = [
@@ -78,8 +79,10 @@ export default function VendorsPage({ closedCities = [] }: { closedCities?: stri
         }),
       });
       const data = await res.json();
-      if (res.ok) setSubmitted(true);
-      else if (res.status === 409 && data.duplicate) {
+      if (res.ok) {
+        trackLead({ type: "vendor_application", value: selectedCities.length * 150, cities: selectedCities, email: form.email, phone: form.phone });
+        setSubmitted(true);
+      } else if (res.status === 409 && data.duplicate) {
         setDuplicate(true);
         setCaptchaToken("");
       } else {
